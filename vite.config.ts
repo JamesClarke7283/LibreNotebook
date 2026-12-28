@@ -1,65 +1,68 @@
-// Canonical Fresh 2.x + Vite + Tailwind v4 setup. Per the Fresh
-// docs (https://fresh.deno.dev/docs/advanced/vite), this is all
-// you need — the `fresh()` plugin handles JSX, HMR, island
-// discovery, client/server code-splitting, and preact aliasing
-// itself. No manual `resolve.alias`, `resolve.dedupe`, or
-// `optimizeDeps.include` for preact-family packages — those used
-// to be needed because of `nodeModulesDir: "manual"` quirks, but
-// with `nodeModulesDir: "auto"` Deno provisions a flat node_modules
-// for Vite without any of the dual-entry-point pitfalls that broke
-// island hydration.
-
-import { defineConfig } from "vite";
-import { fresh } from "@fresh/plugin-vite";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
+import { defineConfig, type Plugin } from "vite";
+
+/** Emit sw.js with the list of files the app needs to open offline. */
+function serviceWorker(): Plugin {
+  return {
+    name: "service-worker",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const files = ["/theme.js", "/icons/icon.svg"];
+      const queue = Object.values(bundle)
+        .filter((f) => f.type === "chunk" && f.isEntry)
+        .map((f) => f.fileName);
+      for (const f of Object.values(bundle)) {
+        // The app's own pages, but not Mermaid's many diagram types: those
+        // are cached the first time one is drawn.
+        const ownPage =
+          f.type === "chunk" && f.facadeModuleId?.includes("/src/web/");
+        const asset = f.type === "asset" && /\.(css|woff2)$/.test(f.fileName);
+        if (ownPage || asset) queue.push(f.fileName);
+      }
+      const seen = new Set<string>();
+      for (let name = queue.pop(); name; name = queue.pop()) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        const f = bundle[name];
+        if (f?.type === "chunk") queue.push(...f.imports);
+      }
+      files.push(...[...seen].sort().map((f) => `/${f}`));
+      const version = createHash("sha256")
+        .update(files.join("\n"))
+        .digest("hex")
+        .slice(0, 12);
+      this.emitFile({
+        type: "asset",
+        fileName: "sw.js",
+        source: readFileSync("src/web/sw.js", "utf8")
+          .replace("__VERSION__", version)
+          .replace('["__FILES__"]', JSON.stringify(files)),
+      });
+    },
+  };
+}
 
 export default defineConfig({
-  // Pin the dev port so Neutralino's hardcoded devUrl can rely on
-  // it. Permissive CORS keeps Neutralino's WebKit2GTK webview origin
-  // from getting blocked when fetching same-origin /api/* routes.
+  plugins: [solid(), tailwindcss(), serviceWorker()],
+  build: {
+    outDir: "build/client",
+    emptyOutDir: true,
+    // Mermaid is one big lazy chunk.
+    chunkSizeWarningLimit: 4000,
+  },
   server: {
-    port: 5173,
+    // The desktop window opens this port, so it can't drift.
+    port: Number(process.env.WEB_PORT ?? 5173),
     strictPort: true,
-    cors: true,
-    headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "*",
-      "Access-Control-Allow-Headers": "*",
+    proxy: {
+      "/api": {
+        target: `http://127.0.0.1:${process.env.API_PORT ?? 5174}`,
+        // The server checks that requests come from its own pages.
+        changeOrigin: false,
+      },
     },
   },
-  ssr: {
-    // These packages ship dual ESM/CJS builds where Vite's SSR
-    // module-runner picks the CJS twin and trips over `module is
-    // not defined`, OR are browser-only and shouldn't be bundled
-    // server-side at all. Externalising lets Node's standard
-    // exports.import resolution apply.
-    external: [
-      "langchain",
-      "@langchain/core",
-      "@langchain/openai",
-      "@langchain/ollama",
-      "@langchain/classic",
-      "@langchain/textsplitters",
-      "pdfjs-dist",
-      "pngjs",
-      // Mermaid is browser-only.
-      "mermaid",
-      // Readability + DOM parser used server-side for webpage ingest.
-      "@mozilla/readability",
-      "linkedom",
-      // Auth machinery — dynamic imports race with HMR teardown.
-      "better-auth",
-      "better-sqlite3",
-      "nodemailer",
-    ],
-  },
-  plugins: [
-    fresh({
-      serverEntry: "./src/main.ts",
-      clientEntry: "./src/client.ts",
-      islandsDir: "./src/islands",
-      routeDir: "./src/routes",
-    }),
-    tailwindcss(),
-  ],
 });

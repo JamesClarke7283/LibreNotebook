@@ -1,0 +1,696 @@
+@import "tailwindcss";
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght.css";
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css";
+@import "@fontsource-variable/besley/wght.css";
+
+/*
+  Exercise books and highlighter pens.
+
+  desk    what everything lies on; side panels sit on it directly
+  sheet   the page you read and write on
+  pen     ballpoint blue, only for things you can press
+  margin  the red line down the left of the page
+  hl-1…6  highlighters: each source in a notebook gets one, and that colour
+          follows it into every citation
+*/
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --desk: #e4e9e8;
+  --desk-2: #d7dedd;
+  --sheet: #ffffff;
+  --ink: #1d2433;
+  --ink-2: #535d72;
+  --rule: #cad4de;
+  --field: #8391a5;
+  --pen: #1f4fd8;
+  --pen-hover: #173eae;
+  --pen-soft: #e3eafc;
+  --on-pen: #ffffff;
+  --margin: #e4576b;
+  --danger: #b3261e;
+  --danger-soft: #fbe6e4;
+  --ok: #20694a;
+  --plate: #fbfcfd;
+  --plate-ink: #1d2433;
+  --plate-ink-2: #535d72;
+  --plate-rule: #cad4de;
+  --hl-strength: 100%;
+  --shadow: 0 1px 2px rgb(29 36 51 / 0.14), 0 6px 18px rgb(29 36 51 / 0.1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --desk: #151a23;
+  --desk-2: #202836;
+  --sheet: #1c2330;
+  --ink: #e6eaf2;
+  --ink-2: #a0aabd;
+  --rule: #323d50;
+  --field: #66738a;
+  --pen: #92b2ff;
+  --pen-hover: #b3c9ff;
+  --pen-soft: #263554;
+  --on-pen: #101623;
+  --margin: #c9506280;
+  --danger: #ff9c94;
+  --danger-soft: #45272b;
+  --ok: #83d3ac;
+  --plate: #dfe5ec;
+  --hl-strength: 34%;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
+:root {
+  --hl-1: #ffe45c;
+  --hl-2: #8fd3ff;
+  --hl-3: #ffa9ca;
+  --hl-4: #a4ea96;
+  --hl-5: #ffc27a;
+  --hl-6: #d0b8ff;
+  --hl-0: #cfd6de;
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-desk: var(--desk);
+  --color-desk-2: var(--desk-2);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-rule: var(--rule);
+  --color-field: var(--field);
+  --color-pen: var(--pen);
+  --color-pen-hover: var(--pen-hover);
+  --color-pen-soft: var(--pen-soft);
+  --color-on-pen: var(--on-pen);
+  --color-margin: var(--margin);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-ok: var(--ok);
+  --color-plate: var(--plate);
+  --color-plate-ink: var(--plate-ink);
+  --color-plate-ink-2: var(--plate-ink-2);
+  --color-plate-rule: var(--plate-rule);
+
+  --font-sans: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
+  --font-title: "Besley Variable", Rockwell, Georgia, serif;
+
+  --shadow-raised: var(--shadow);
+}
+
+@layer base {
+  html {
+    background: var(--desk);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 1.0625rem;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    min-height: 100dvh;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-title);
+    font-weight: 600;
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  button,
+  summary,
+  select,
+  label:has(input[type="checkbox"], input[type="radio"]) {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--pen);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--pen) 28%, transparent);
+  }
+  dialog {
+    margin: auto;
+    color: inherit;
+  }
+  dialog::backdrop {
+    background: rgb(15 20 32 / 0.45);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--field) transparent;
+  }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.375rem 1rem;
+    border-radius: 0.375rem;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid var(--field);
+    background: var(--sheet);
+    color: var(--ink);
+  }
+  .btn:hover:not(:disabled) {
+    border-color: var(--ink-2);
+    background: var(--desk);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+  }
+  .btn-pen {
+    border-color: transparent;
+    background: var(--pen);
+    color: var(--on-pen);
+  }
+  .btn-pen:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--pen-hover);
+  }
+  .btn-danger {
+    color: var(--danger);
+    border-color: currentColor;
+    background: transparent;
+  }
+  .btn-danger:hover:not(:disabled) {
+    border-color: currentColor;
+    background: var(--danger-soft);
+  }
+
+  /* A button that reads as text: secondary actions in a row. */
+  .link {
+    color: var(--pen);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .link:hover:not(:disabled) {
+    color: var(--pen-hover);
+    text-decoration-thickness: 2px;
+  }
+
+  .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: none;
+    border-radius: 0.375rem;
+    color: var(--ink-2);
+  }
+  .icon-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 9%, transparent);
+    color: var(--ink);
+  }
+  .icon-btn:disabled {
+    opacity: 0.4;
+  }
+
+  .field {
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid var(--field);
+    border-radius: 0.375rem;
+    background: var(--sheet);
+    color: var(--ink);
+  }
+  .field::placeholder {
+    color: var(--ink-2);
+    opacity: 0.85;
+  }
+  .field:focus-visible {
+    outline-offset: 0;
+    border-color: var(--pen);
+  }
+  .field:disabled {
+    background: var(--desk);
+    color: var(--ink-2);
+  }
+
+  .menu {
+    position: absolute;
+    z-index: 30;
+    min-width: 11rem;
+    padding: 0.25rem;
+    border: 1px solid var(--rule);
+    border-radius: 0.5rem;
+    background: var(--sheet);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+  }
+  .menu button {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.4375rem 0.625rem;
+    border-radius: 0.3125rem;
+    text-align: left;
+  }
+  .menu button:hover,
+  .menu button:focus-visible {
+    background: var(--desk);
+  }
+
+  /* Highlighter ink. Set --hl on the element or a parent. */
+  .marked {
+    background: color-mix(in srgb, var(--hl) var(--hl-strength), transparent);
+    color: inherit;
+    border-radius: 0.2em 0.35em 0.25em 0.4em;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    padding: 0.05em 0.2em;
+    margin: 0 -0.05em;
+  }
+  .marked-soft {
+    background: color-mix(
+      in srgb,
+      var(--hl) calc(var(--hl-strength) * 0.3),
+      transparent
+    );
+    color: inherit;
+  }
+  /* The little numbered tab a claim is cited with. */
+  .cite {
+    display: inline-block;
+    min-width: 1.35em;
+    margin: 0 0.1em;
+    padding: 0 0.3em;
+    border-radius: 0.25em;
+    background: var(--hl);
+    color: #1d2433;
+    font-size: 0.8em;
+    font-weight: 700;
+    line-height: 1.45;
+    text-align: center;
+    vertical-align: 0.12em;
+  }
+  .cite:hover {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--hl) 55%, var(--ink));
+  }
+
+  .prose-answer {
+    max-width: 42rem;
+    overflow-wrap: anywhere;
+  }
+  .prose-answer > * + * {
+    margin-top: 0.8em;
+  }
+  .prose-answer :is(ul, ol) {
+    padding-left: 1.4em;
+  }
+  .prose-answer ul {
+    list-style: disc;
+  }
+  .prose-answer ol {
+    list-style: decimal;
+  }
+  .prose-answer li + li {
+    margin-top: 0.3em;
+  }
+  .prose-answer li::marker {
+    color: var(--ink-2);
+  }
+  .prose-answer :is(h3, h4, h5) {
+    font-family: var(--font-title);
+    font-weight: 600;
+    margin-top: 1.3em;
+  }
+  .prose-answer h3 {
+    font-size: 1.125em;
+  }
+  .prose-answer blockquote {
+    border-left: 3px solid var(--rule);
+    padding-left: 1em;
+    color: var(--ink-2);
+  }
+  .prose-answer code {
+    font-size: 0.92em;
+    padding: 0.1em 0.3em;
+    border-radius: 0.25em;
+    background: var(--desk);
+  }
+  .prose-answer pre {
+    overflow-x: auto;
+    padding: 0.8em 1em;
+    border-radius: 0.375rem;
+    background: var(--desk);
+  }
+  .prose-answer pre code {
+    padding: 0;
+    background: none;
+  }
+  .prose-answer a {
+    color: var(--pen);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .prose-answer table {
+    border-collapse: collapse;
+    display: block;
+    overflow-x: auto;
+  }
+  .prose-answer :is(th, td) {
+    border: 1px solid var(--rule);
+    padding: 0.35em 0.7em;
+    text-align: left;
+    vertical-align: top;
+  }
+  .prose-answer hr {
+    border-color: var(--rule);
+  }
+
+  /* Side drawer and dialogs slide in because they answer a click. */
+  .drawer {
+    margin: 0 0 0 auto;
+    height: 100dvh;
+    max-height: none;
+    width: min(36rem, 100vw);
+    max-width: none;
+    animation: drawer-in 0.18s ease-out;
+  }
+
+  /* A notebook on the shelf: board cover, taped spine, paper label. */
+  .book {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 13% 8% 8% 19%;
+    border-radius: 0.2rem 0.6rem 0.6rem 0.2rem;
+    background:
+      linear-gradient(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.24)) left / 12% 100%
+      no-repeat,
+      var(--cover);
+    box-shadow: var(--shadow);
+    transition: transform 0.12s ease-out;
+  }
+  .book:hover,
+  .book:focus-visible {
+    transform: translateY(-0.25rem);
+  }
+  .book-1 {
+    --cover: #b8323f;
+  }
+  .book-2 {
+    --cover: #2e6b4f;
+  }
+  .book-3 {
+    --cover: #27508f;
+  }
+  .book-4 {
+    --cover: #b98a2e;
+  }
+  .book-5 {
+    --cover: #5d4391;
+  }
+  .book-6 {
+    --cover: #1f6f78;
+  }
+  .book-label {
+    display: flex;
+    flex-direction: column;
+    border-radius: 0.25rem;
+    background: var(--plate);
+    color: var(--plate-ink);
+    padding: 0.5rem 0.625rem 0.375rem;
+  }
+  .book-label > span {
+    border-bottom: 1px solid var(--plate-rule);
+    padding: 0.2rem 0;
+    font-size: 0.875rem;
+    color: var(--plate-ink-2);
+  }
+  .book-label > span:last-child {
+    border-bottom: 0;
+  }
+
+  /* Signing in: the front of a closed book, seen up close. */
+  .cover {
+    border-radius: 0.375rem 1rem 1rem 0.375rem;
+    padding: 2.5rem 1.25rem 2.5rem 2.75rem;
+    background:
+      linear-gradient(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.24)) left / 1.5rem 100%
+      no-repeat,
+      var(--cover);
+    box-shadow: var(--shadow);
+  }
+  @media (min-width: 40rem) {
+    .cover {
+      padding: 4rem 3.5rem 4rem 6rem;
+      background-size:
+        2.75rem 100%,
+        auto;
+    }
+  }
+
+  /* The page a conversation is written on. Sources are noted in the margin,
+     left of the red line, once there's room for them there. */
+  .page {
+    --margin-x: 1rem;
+    --gutter: 1rem;
+    container-type: inline-size;
+    background: var(--sheet);
+  }
+  .page-inner {
+    --margin-x: 1rem;
+    background:
+      linear-gradient(var(--margin), var(--margin)) var(--margin-x) 0 / 2px 100%
+      no-repeat;
+    padding-left: calc(var(--margin-x) + 1rem);
+    padding-right: 1rem;
+  }
+  .in-margin {
+    margin-top: 0.75rem;
+  }
+  @container (min-width: 38rem) {
+    .page-inner {
+      --margin-w: 7.25rem;
+      --margin-x: calc(var(--margin-w) + 1.75rem);
+      padding-left: calc(var(--margin-x) + 1.25rem);
+      padding-right: 1.5rem;
+    }
+    .exchange {
+      position: relative;
+    }
+    .in-margin {
+      position: absolute;
+      top: 0;
+      right: calc(100% + 2.125rem);
+      width: var(--margin-w);
+      margin-top: 0;
+    }
+  }
+  @container (min-width: 52rem) {
+    .page-inner {
+      --margin-w: 10rem;
+      padding-left: calc(var(--margin-x) + 1.75rem);
+      padding-right: 2rem;
+    }
+    .in-margin {
+      right: calc(100% + 2.625rem);
+    }
+  }
+
+  /* Ruled paper for the note. The lines scroll with the text. */
+  .ruled {
+    --line: 1.75rem;
+    line-height: var(--line);
+    padding: 0 1rem;
+    background: repeating-linear-gradient(
+        transparent 0 calc(var(--line) - 1px),
+        var(--rule) calc(var(--line) - 1px) var(--line)
+      )
+      local;
+  }
+
+  /* Something the Studio can make. */
+  .tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    width: 100%;
+    min-height: 4.25rem;
+    padding: 0.5rem 0.25rem;
+    border-radius: 0.375rem;
+    background: var(--sheet);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .tile svg {
+    color: var(--pen);
+  }
+  .tile:hover:not(:disabled) {
+    background: var(--pen-soft);
+  }
+  .tile:disabled {
+    color: var(--ink-2);
+    opacity: 0.7;
+  }
+  .tile:disabled svg {
+    color: inherit;
+  }
+
+  /* An index card: a red line at the top, blue ones below. */
+  .index-card {
+    --line: 2.25rem;
+    /* A flex column, because buttons centre their contents otherwise. */
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    width: 100%;
+    min-height: calc(var(--line) * 8);
+    padding: calc(var(--line) * 3) 1.5rem var(--line);
+    border-radius: 0.5rem;
+    background:
+      linear-gradient(var(--margin), var(--margin)) 0 calc(var(--line) - 1px) /
+      100% 2px no-repeat,
+      repeating-linear-gradient(
+        transparent 0 calc(var(--line) - 1px),
+        var(--rule) calc(var(--line) - 1px) var(--line)
+      ),
+      var(--sheet);
+    box-shadow: var(--shadow);
+    font-size: 1.375rem;
+    line-height: var(--line);
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  /* A slide. Everything on it is sized by its width, so it looks the same
+     in the dialog, on a phone and full screen. */
+  .stage {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    /* As wide as fits, but the controls below it stay in view. */
+    width: min(
+      100%,
+      max(16rem, (min(90dvh, 52rem) - var(--around, 17rem)) * 16 / 9)
+    );
+    margin-inline: auto;
+    border-radius: 0.375rem;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+  }
+  .stage-slide {
+    aspect-ratio: 16 / 9;
+    padding: 6cqw 7cqw 4cqw 9cqw;
+    border-left: 3.5cqw solid var(--cover);
+    background: #fff;
+    color: #1d2433;
+    overflow: hidden;
+  }
+  .stage-slide h3 {
+    font-size: 4.6cqw;
+    line-height: 1.15;
+    margin-bottom: 3.2cqw;
+  }
+  .stage-slide ul {
+    list-style: disc;
+    padding-left: 1.2em;
+    font-size: calc(2.7cqw * var(--fit, 1));
+    line-height: 1.35;
+  }
+  .stage-slide li + li {
+    margin-top: 0.5em;
+  }
+  .stage-caption {
+    display: grid;
+    place-items: center;
+    min-height: 5.5em;
+    padding: 0.75em 1.25em;
+    background: #1d2433;
+    color: #fff;
+    font-size: clamp(1rem, 2cqw, 1.75rem);
+    line-height: 1.4;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .stage:fullscreen {
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    background: #1d2433;
+  }
+
+  .spinner {
+    width: 1em;
+    height: 1em;
+    flex: none;
+    border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-top-color: currentColor;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  /* A pen stroke that keeps drawing while the model writes. */
+  .writing {
+    display: inline-block;
+    width: 3.5rem;
+    height: 0.75rem;
+    border-radius: 0.2em 0.4em;
+    background:
+      linear-gradient(var(--hl-1), var(--hl-1)) left / 0% 100% no-repeat;
+    opacity: 0.85;
+    animation: writing 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes writing {
+  0% {
+    background-size: 0% 100%;
+  }
+  60%,
+  100% {
+    background-size: 100% 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .spinner,
+  .writing {
+    animation-duration: 3s !important;
+  }
+}

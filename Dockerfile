@@ -1,69 +1,39 @@
-# LibreNotebook — server-mode container.
-#
-# Multi-stage build:
-#   1. `builder`  — runs `vite build`, compiles the static assets
-#   2. `runtime`  — slim Deno image with the built _fresh/ tree + project
-#
-# We ship Deno itself as the runtime rather than the deno-compile binary
-# because in-image disk space is cheap and `deno serve` keeps the same
-# request handling as `_fresh/server.js` is built for.
+# LibreNotebook in server mode. See docker-compose.yml for how to run it.
 
-ARG DENO_VERSION=latest
-
-# --- stage 1: build ---
-FROM denoland/deno:${DENO_VERSION} AS builder
-
+FROM oven/bun:1.5 AS build
 WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+# TARGETARCH is what the image is for: amd64 or arm64.
+ARG TARGETARCH
+# yt-dlp fetches the transcripts of videos. Debian's is too old for YouTube,
+# which keeps changing; rebuild with --no-cache to get a newer one.
+RUN bun -e 'const r = await fetch("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux" + (process.env.TARGETARCH === "arm64" ? "_aarch64" : "")); if (!r.ok) throw new Error(r.statusText); await Bun.write("/yt-dlp", r)' \
+ && chmod 755 /yt-dlp
+COPY . .
+RUN bun run build \
+ && bun scripts/compile.ts /librenotebook linux \
+      "$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64)"
 
-# Copy dependency manifests first for caching.
-COPY deno.json deno.lock ./
-COPY vite.config.ts ./
-COPY tsconfig.json* ./
-RUN deno cache --node-modules-dir=auto deno.json 2>/dev/null || true
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates tini \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 1000 --create-home librenotebook \
+ && install -d -o librenotebook /data
+COPY --from=build /yt-dlp /librenotebook /usr/local/bin/
 
-# Copy source.
-COPY src ./src
-COPY static ./static
-COPY resources ./resources
-
-# Vite build → _fresh/server.js + _fresh/static/*
-RUN deno task build
-
-# --- stage 2: runtime ---
-FROM denoland/deno:${DENO_VERSION} AS runtime
-
-# yt-dlp is shipped via apt so YouTube ingest works out of the box.
-USER root
-RUN apt-get update -qq \
- && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        yt-dlp \
-        librsvg2-bin \
- && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-COPY --from=builder /app/_fresh         ./_fresh
-COPY --from=builder /app/src            ./src
-COPY --from=builder /app/static         ./static
-COPY --from=builder /app/resources      ./resources
-COPY --from=builder /app/deno.json      ./deno.json
-COPY --from=builder /app/deno.lock      ./deno.lock
-COPY --from=builder /app/node_modules   ./node_modules
-
-# Persist user data outside the image.
-ENV LIBRENOTEBOOK_DATA_DIR=/data
-ENV PORT=5173
-ENV HOST=0.0.0.0
-ENV LOG_LEVEL=INFO
-ENV LOG_FILE=1
-RUN mkdir -p /data && chown -R deno:deno /data /app
-
-USER deno
-
+# Notebooks, accounts and settings: everything worth keeping.
+VOLUME /data
+ENV LIBRENOTEBOOK_DATA_DIR=/data \
+    HOST=0.0.0.0 \
+    PORT=5173 \
+    LOG_FILE=0
+USER librenotebook
+WORKDIR /data
 EXPOSE 5173
-VOLUME ["/data"]
-
-# Use the same entry the .deb / AppImage use so the binary boots
-# `deno serve _fresh/server.js`-equivalent semantics.
-CMD ["deno", "serve", "--allow-all", "--host", "0.0.0.0", "--port", "5173", "_fresh/server.js"]
+# The image has no curl; the program can ask itself.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD ["librenotebook", "healthcheck"]
+ENTRYPOINT ["tini", "--", "librenotebook"]
+CMD ["server"]

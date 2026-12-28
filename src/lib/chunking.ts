@@ -92,17 +92,14 @@ async function fetchOllamaEmbeddingContext(
   const cached = ollamaEmbedCtxCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
-    const res = await fetch(
-      baseUrl.replace(/\/+$/, "") + "/api/show",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model }),
-        signal: AbortSignal.timeout(8_000),
-      },
-    );
+    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/api/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!res.ok) return null;
-    const json = await res.json() as {
+    const json = (await res.json()) as {
       model_info?: Record<string, unknown>;
     };
     const info = json.model_info ?? {};
@@ -137,19 +134,19 @@ export async function getEmbeddingContextLength(
       log.debug("ollama embedding context probed", { model: cfg.model, ctx });
       return ctx;
     }
-    log.warn(
-      "ollama embedding context unknown — falling back",
-      { model: cfg.model, fallback: FALLBACK_CONTEXT },
-    );
+    log.warn("ollama embedding context unknown — falling back", {
+      model: cfg.model,
+      fallback: FALLBACK_CONTEXT,
+    });
     return FALLBACK_CONTEXT;
   }
   // OpenAI-compatible.
   const known = OPENAI_EMBEDDING_LIMITS[cfg.model];
   if (known) return known;
-  log.debug(
-    "unknown openai-compat embedder — using default ctx",
-    { model: cfg.model, fallback: OPENAI_DEFAULT },
-  );
+  log.debug("unknown openai-compat embedder — using default ctx", {
+    model: cfg.model,
+    fallback: OPENAI_DEFAULT,
+  });
   return OPENAI_DEFAULT;
 }
 

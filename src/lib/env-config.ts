@@ -1,40 +1,19 @@
-// Centralised environment-config loader.
+// Provider and mail presets from the environment. Bun reads `.env` from the
+// working directory before any module runs, so everything here is a plain
+// `process.env` lookup.
 //
-// On boot we read `.env` (via @std/dotenv) into Deno.env so every
-// downstream consumer (logger, paths, storage, auth) just calls
-// Deno.env.get() as before.
-//
-// We also surface "preset" provider configs — when LLM_BASE_URL +
-// LLM_MODEL (and the embedding equivalents) are present, /api/settings
-// returns those values + a `locked: true` flag, and the onboarding form
-// renders read-only. This is how Docker / corporate operators ship a
-// preconfigured deployment without exposing API keys to end users.
+// When LLM_BASE_URL + LLM_MODEL (and the embedding equivalents) are set,
+// /api/settings reports those fields as locked and the settings form shows
+// them read-only. That's how an operator ships a preconfigured deployment
+// without handing out API keys.
 
-import { load as loadDotEnv } from "@std/dotenv";
-import { getLogger } from "./logger.ts";
-import type { LlmProviderConfig, ProviderConfig, ProviderKind } from "./types.ts";
-
-const log = getLogger("env-config");
-
-let loaded = false;
-
-/** Read .env from the project root once, populating Deno.env in place. */
-export async function loadEnv(): Promise<void> {
-  if (loaded) return;
-  loaded = true;
-  try {
-    // export: true puts values into Deno.env (only when not already set,
-    // so real env vars win — matches twelve-factor convention).
-    await loadDotEnv({ export: true });
-    log.debug(".env loaded");
-  } catch (err) {
-    // Missing .env is fine — production deployments often set vars
-    // directly. Anything else we surface as a warning.
-    log.warn(".env load failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-}
+import { SPEECH_DEFAULTS } from "./speech.ts";
+import type {
+  LlmProviderConfig,
+  ProviderConfig,
+  ProviderKind,
+  SpeechConfig,
+} from "./types.ts";
 
 function asProvider(s: string | undefined): ProviderKind | null {
   if (s === "openai" || s === "ollama") return s;
@@ -48,17 +27,16 @@ function asProvider(s: string | undefined): ProviderKind | null {
  * (truthy → true), LLM_NUM_CTX (number or "auto").
  */
 export function envLlmConfig(): LlmProviderConfig | null {
-  const base = Deno.env.get("LLM_BASE_URL")?.trim();
-  const model = Deno.env.get("LLM_MODEL")?.trim();
+  const base = process.env.LLM_BASE_URL?.trim();
+  const model = process.env.LLM_MODEL?.trim();
   if (!base || !model) return null;
   const provider =
-    asProvider(Deno.env.get("LLM_PROVIDER")?.trim().toLowerCase()) ??
-      "openai";
-  const apiKey = Deno.env.get("LLM_API_KEY")?.trim() || undefined;
-  const hasVisionRaw = Deno.env.get("LLM_HAS_VISION")?.trim().toLowerCase();
-  const hasVision = hasVisionRaw === "1" || hasVisionRaw === "true" ||
-    hasVisionRaw === "yes";
-  const numCtxRaw = Deno.env.get("LLM_NUM_CTX")?.trim();
+    asProvider(process.env.LLM_PROVIDER?.trim().toLowerCase()) ?? "openai";
+  const apiKey = process.env.LLM_API_KEY?.trim() || undefined;
+  const hasVisionRaw = process.env.LLM_HAS_VISION?.trim().toLowerCase();
+  const hasVision =
+    hasVisionRaw === "1" || hasVisionRaw === "true" || hasVisionRaw === "yes";
+  const numCtxRaw = process.env.LLM_NUM_CTX?.trim();
   let numCtx: "auto" | number | undefined;
   if (numCtxRaw) {
     if (numCtxRaw.toLowerCase() === "auto") numCtx = "auto";
@@ -71,14 +49,44 @@ export function envLlmConfig(): LlmProviderConfig | null {
 
 /** The embedding provider preset, or null when underspecified. */
 export function envEmbeddingConfig(): ProviderConfig | null {
-  const base = Deno.env.get("EMBEDDING_BASE_URL")?.trim();
-  const model = Deno.env.get("EMBEDDING_MODEL")?.trim();
+  const base = process.env.EMBEDDING_BASE_URL?.trim();
+  const model = process.env.EMBEDDING_MODEL?.trim();
   if (!base || !model) return null;
   const provider =
-    asProvider(Deno.env.get("EMBEDDING_PROVIDER")?.trim().toLowerCase()) ??
-      "openai";
-  const apiKey = Deno.env.get("EMBEDDING_API_KEY")?.trim() || undefined;
+    asProvider(process.env.EMBEDDING_PROVIDER?.trim().toLowerCase()) ??
+    "openai";
+  const apiKey = process.env.EMBEDDING_API_KEY?.trim() || undefined;
   return { provider, baseUrl: base, model, apiKey };
+}
+
+/**
+ * The speech server preset. For anything OpenAI-compatible that takes
+ * SPEECH_BASE_URL + SPEECH_MODEL; with SPEECH_SERVICE=elevenlabs the key
+ * and the voices are enough.
+ */
+export function envSpeechConfig(): SpeechConfig | null {
+  const env = (name: string) => process.env[name]?.trim() ?? "";
+  const eleven = env("SPEECH_SERVICE").toLowerCase() === "elevenlabs";
+  const baseUrl =
+    env("SPEECH_BASE_URL") || (eleven ? SPEECH_DEFAULTS.elevenlabsUrl : "");
+  const model =
+    env("SPEECH_MODEL") || (eleven ? SPEECH_DEFAULTS.elevenlabsModel : "");
+  const apiKey = env("SPEECH_API_KEY") || undefined;
+  const [first, second] = env("SPEECH_VOICES")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (!baseUrl || !model) return null;
+  // ElevenLabs voices are ids from your own account; there's no default.
+  if (eleven && (!apiKey || !first)) return null;
+  const [host, guest] = SPEECH_DEFAULTS.voices;
+  return {
+    service: eleven ? "elevenlabs" : "openai",
+    baseUrl: baseUrl.replace(/\/+$/, ""),
+    apiKey,
+    model,
+    voices: first ? [first, second ?? first] : [host, guest],
+  };
 }
 
 export interface EnvLockState {
@@ -94,12 +102,6 @@ export function envLockState(): EnvLockState {
   };
 }
 
-/** True when the operator has enabled multi-user / auth mode. */
-export function multiUserEnabled(): boolean {
-  const v = Deno.env.get("MULTI_USER")?.trim().toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
-}
-
 export interface SmtpConfig {
   host: string;
   port: number;
@@ -111,18 +113,18 @@ export interface SmtpConfig {
 
 /** SMTP for password reset / verification emails. */
 export function envSmtpConfig(): SmtpConfig | null {
-  const host = Deno.env.get("SMTP_HOST")?.trim();
-  const portStr = Deno.env.get("SMTP_PORT")?.trim();
-  const from = Deno.env.get("SMTP_FROM")?.trim() ||
-    Deno.env.get("SMTP_USER")?.trim() || "";
+  const host = process.env.SMTP_HOST?.trim();
+  const portStr = process.env.SMTP_PORT?.trim();
+  const from =
+    process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || "";
   if (!host) return null;
   const port = portStr ? parseInt(portStr, 10) : 587;
   if (!Number.isFinite(port)) return null;
   return {
     host,
     port,
-    user: Deno.env.get("SMTP_USER")?.trim() || undefined,
-    pass: Deno.env.get("SMTP_PASS")?.trim() || undefined,
+    user: process.env.SMTP_USER?.trim() || undefined,
+    pass: process.env.SMTP_PASS?.trim() || undefined,
     from: from || `LibreNotebook <no-reply@${host}>`,
     secure: port === 465,
   };

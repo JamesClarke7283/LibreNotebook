@@ -3,8 +3,8 @@
 // synthetic HTML and verify the title / text / image refs come out
 // the way the extractor expects.
 
+import { expect, test } from "bun:test";
 import { parseReadable } from "../../src/lib/webpage.ts";
-import { assert, assertEquals } from "jsr:@std/assert@^1";
 
 const ARTICLE_HTML = `
 <!doctype html>
@@ -39,44 +39,31 @@ const ARTICLE_HTML = `
 </html>
 `;
 
-Deno.test("parseReadable extracts title, content, and image refs", () => {
+test("parseReadable extracts title, content, and image refs", () => {
   const result = parseReadable(ARTICLE_HTML, "https://example.com/sky");
-  assert(result, "expected non-null parsed result");
-  assert(
-    result.title.toLowerCase().includes("sky"),
-    `expected title to mention sky, got ${result.title}`,
-  );
-  assert(
-    result.content.includes("Rayleigh scattering"),
-    "expected article body to include 'Rayleigh scattering'",
-  );
-  assert(
-    result.content.length > 200,
-    `expected article body to be at least 200 chars, got ${result.content.length}`,
-  );
-  // The footer copyright should NOT survive Readability's cleaning.
-  assert(
-    !result.content.includes("© 2026"),
-    "Readability should strip footer/nav noise",
-  );
-  // Image refs are absolutised against the base URL.
-  assertEquals(result.imageRefs.length, 1);
-  assertEquals(
-    result.imageRefs[0].src,
-    "https://example.com/images/spectrum.png",
-  );
-  assertEquals(result.imageRefs[0].alt, "Visible-light spectrum");
+  expect(result?.title.toLowerCase()).toContain("sky");
+  expect(result?.content).toContain("Rayleigh scattering");
+  expect(result?.content.length).toBeGreaterThan(200);
+  // Readability drops navigation and footers.
+  expect(result?.content).not.toContain("© 2026");
+  // Addresses of pictures are made absolute.
+  expect(result?.imageRefs).toMatchObject([
+    {
+      src: "https://example.com/images/spectrum.png",
+      alt: "Visible-light spectrum",
+    },
+  ]);
 });
 
-Deno.test("parseReadable returns null for a page with no readable content", () => {
+test("parseReadable returns null for a page with no readable content", () => {
   const result = parseReadable(
     "<!doctype html><html><body><div></div></body></html>",
     "https://example.com/empty",
   );
-  assertEquals(result, null);
+  expect(result).toBeNull();
 });
 
-Deno.test("parseReadable falls back to body text when Readability gives up", () => {
+test("parseReadable falls back to body text when Readability gives up", () => {
   // Some pages don't satisfy Readability's heuristics (no <article>,
   // no scoring beats threshold). We should still surface readable
   // text from <main> or <body> instead of failing outright.
@@ -95,14 +82,10 @@ Deno.test("parseReadable falls back to body text when Readability gives up", () 
     </body></html>
   `;
   const result = parseReadable(html, "https://example.com/notes");
-  assert(result, "expected fallback result");
-  assert(
-    result.content.includes("fallback"),
-    "expected fallback path to surface main/body text",
-  );
+  expect(result?.content).toContain("fallback");
 });
 
-Deno.test("parseReadable resolves relative image src against the base URL", () => {
+test("parseReadable resolves relative image src against the base URL", () => {
   const html = `
     <!doctype html>
     <html><head><title>X</title></head><body>
@@ -115,8 +98,8 @@ Deno.test("parseReadable resolves relative image src against the base URL", () =
     </body></html>
   `;
   const result = parseReadable(html, "https://example.com/blog/post.html");
-  assert(result, "expected parsed result");
-  const srcs = result.imageRefs.map((r) => r.src).sort();
-  assert(srcs.includes("https://example.com/assets/diagram.svg"));
-  assert(srcs.includes("https://cdn.example.com/banner.jpg"));
+  expect(result?.imageRefs.map((r) => r.src).sort()).toEqual([
+    "https://cdn.example.com/banner.jpg",
+    "https://example.com/assets/diagram.svg",
+  ]);
 });

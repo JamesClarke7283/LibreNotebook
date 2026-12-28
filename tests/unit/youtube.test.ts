@@ -1,53 +1,65 @@
-// Unit tests for src/lib/youtube.ts (URL detection + VTT parsing).
+import { describe, expect, test } from "bun:test";
+import { isYouTubeUrl, parseVtt, pickTrack } from "../../src/lib/youtube.ts";
 
-import { assert, assertEquals } from "jsr:@std/assert@^1";
-import { isYouTubeUrl } from "../../src/lib/youtube.ts";
+test.each([
+  "https://www.youtube.com/watch?v=YE7VzlLtp-4",
+  "https://youtube.com/watch?v=abc",
+  "https://m.youtube.com/watch?v=abc",
+  "https://music.youtube.com/watch?v=abc",
+  "https://youtu.be/abc",
+])("%s is YouTube", (url) => expect(isYouTubeUrl(url)).toBe(true));
 
-Deno.test("isYouTubeUrl matches every YouTube host variant", () => {
-  for (
-    const url of [
-      "https://www.youtube.com/watch?v=YE7VzlLtp-4",
-      "https://youtube.com/watch?v=abc",
-      "https://m.youtube.com/watch?v=abc",
-      "https://music.youtube.com/watch?v=abc",
-      "https://youtu.be/abc",
-    ]
-  ) {
-    assert(isYouTubeUrl(url), `expected ${url} to match`);
-  }
+test.each([
+  "https://example.com/watch?v=abc",
+  "https://youtube.com.evil.example/watch?v=abc",
+  "ftp://youtube.com/watch?v=abc",
+  "not-a-url",
+  "",
+])("%s isn't", (url) => expect(isYouTubeUrl(url)).toBe(false));
+
+test("captions become plain text", () => {
+  const vtt = `WEBVTT
+Kind: captions
+Language: en
+
+1
+00:00:00.000 --> 00:00:02.000 align:start
+All right<00:00:01.000><c> so</c>
+
+00:00:02.000 --> 00:00:04.000
+All right so
+here &amp; now it&#39;s
+`;
+  expect(parseVtt(vtt)).toBe("All right so here & now it's");
 });
 
-Deno.test("isYouTubeUrl rejects other hosts and bad input", () => {
-  for (
-    const url of [
-      "https://example.com/watch?v=abc",
-      "https://vimeo.com/12345",
-      "not-a-url",
-      "",
-      "ftp://youtube.com/watch?v=abc", // wrong scheme is fine since URL parses
-    ]
-  ) {
-    if (url === "ftp://youtube.com/watch?v=abc") {
-      // URL-parses but we don't filter by scheme — assert with a comment
-      // so behaviour is locked in for whoever changes it later.
-      assertEquals(isYouTubeUrl(url), true);
-      continue;
-    }
-    assertEquals(isYouTubeUrl(url), false, `expected ${url} not to match`);
-  }
-});
+describe("which captions", () => {
+  const tracks = (...langs: string[]) =>
+    Object.fromEntries(langs.map((l) => [l, []]));
 
-// parseVtt is private. We exercise it indirectly by requiring a public
-// re-export via a small inline harness — a minimal smoke that the
-// integration is wired correctly. The parser is private; we cover its
-// edges by sample-extracting from a real-shape WebVTT.
-Deno.test("parseVtt indirect: regex strips HTML tags from cues", async () => {
-  // Re-import with a fresh URL so any module caching doesn't bite.
-  const sourceUrl = new URL("../../src/lib/youtube.ts", import.meta.url);
-  const text = await Deno.readTextFile(sourceUrl);
-  // The regex `<[^>]+>` should be present in the file (used by parseVtt).
-  assert(
-    text.includes(`/<[^>]+>/g`),
-    "youtube.ts should contain the HTML-tag stripper regex",
-  );
+  test("English by a person before anything else", () => {
+    expect(
+      pickTrack(tracks("de", "en-GB"), tracks("en-orig", "en", "en-ar")),
+    ).toEqual({ lang: "en-GB", automatic: false });
+  });
+  test("then the English YouTube heard", () => {
+    expect(pickTrack(tracks("de"), tracks("ar", "en", "en-orig"))).toEqual({
+      lang: "en-orig",
+      automatic: true,
+    });
+  });
+  test("otherwise the language of the video, not a translation", () => {
+    expect(pickTrack({}, tracks("ar", "en", "fr-orig", "fr"))).toEqual({
+      lang: "fr-orig",
+      automatic: true,
+    });
+    expect(pickTrack(tracks("live_chat", "de"), {})).toEqual({
+      lang: "de",
+      automatic: false,
+    });
+  });
+  test("maybe none", () => {
+    expect(pickTrack(undefined, undefined)).toBeNull();
+    expect(pickTrack(tracks("live_chat"), {})).toBeNull();
+  });
 });

@@ -22,21 +22,23 @@ all of them attached:
 
 Canonical steps:
 
-1. **Bump the version** in `neutralino.config.json` (the workflow, the launcher,
-   and the in-app footer all read from this file).
-2. **Run the tests** — `deno task test` must be green before tagging.
+1. **Bump the version** in `neutralino.config.json` (the workflow, the packages
+   and the app all read from this file).
+2. **Run the tests** — `bun run test` must be green before tagging.
 3. **Commit** the version bump with a message that summarises what's in the
    release (see _Commit conventions_ below).
 4. **Tag and push**:
+
    ```bash
    git tag -a v<version> -m "v<version>: <one-line summary>"
    git push --follow-tags
    ```
+
    `--follow-tags` pushes the branch _and_ any annotated tags reachable from it.
    Equivalent: `git push origin master && git push origin v<version>`.
-5. Watch the run in the **Actions** tab. The workflow fans out across five
+5. Watch the run in the **Actions** tab. The workflow fans out across four
    native runners (one per OS/arch). On success a release tagged `v<version>`
-   lands with **nine** attached artefacts (see the table above).
+   lands with **eight** attached artefacts (see the table above).
 
 The workflow has two other paths kept for compatibility:
 
@@ -46,7 +48,12 @@ The workflow has two other paths kept for compatibility:
 - **Manual `workflow_dispatch`** from the Actions UI — use this to re-publish
   the current version's artefacts.
 
-**Tag clash.** `softprops/action-gh-release@v2` reuses an existing tag
+**GitLab and GitHub.** The repository on GitLab (`git.novora.ai`) pushes itself
+to `github.com/JamesClarke7283/LibreNotebook`. A tag pushed to GitLab therefore
+also starts the release on GitHub, and everything pushed there becomes public.
+Deleted branches and branches that diverged on GitHub are left alone.
+
+**Tag clash.** `softprops/action-gh-release@v3` reuses an existing tag
 gracefully, so a re-run won't create a duplicate. But re-running for a tag that
 already published will _replace_ the attached artefacts. Re-tag deliberately.
 
@@ -71,6 +78,9 @@ Concrete examples from this project's history:
 - **0.1.1 → 0.1.2** was a patch: cross-platform release pipeline (arm64 Linux,
   macOS x86_64+arm64, Windows x86_64) — adds new artefact targets but doesn't
   change runtime behaviour.
+- **0.2.10 → 0.3.0** was a minor bump: the move from Deno and Fresh to Bun and
+  Solid, a new interface, server mode in Settings, the rest of the Studio and
+  speech servers. Data from older versions is taken over.
 - A future change that removes window mode entirely would be a major bump (drops
   a documented run mode).
 
@@ -95,66 +105,92 @@ Not strictly enforced. Aim for the _why_, not the _what_, in the body.
 
 Two workflows live under `.github/workflows/`:
 
-- **`ci.yml`** — runs on every PR / push to `master`/`main`. Runs
-  `deno task check` and `deno task test`.
+- **`ci.yml`** — on every PR and every push to `master`/`main`: `bun run check`,
+  all three layers of tests, and the Docker image, started and asked for its
+  health.
 - **`release.yml`** — see _Release process_ above. Triggers on tag push, on
   `neutralino.config.json` bumps to `master`/`main`, or via `workflow_dispatch`.
 
-Locally, the test suite is split across three layers:
-
 ```bash
-deno task test:unit         # tests/unit/*.test.ts (pure functions, no IO)
-deno task test:integration  # tests/integration/*.test.ts (Deno KV, embeddings)
-deno task test:e2e          # tests/0*.test.ts (Puppeteer; spins a real server)
-deno task test              # all of the above
+bun run check             # Biome (format, lint) and tsc; `bun run format` fixes
+bun run test:unit         # tests/unit: functions on their own
+bun run test:integration  # tests/integration: a real server, over HTTP
+bun run test:e2e          # tests/e2e: the built app in a real Chromium
+bun run test              # all of the above
 ```
 
-The e2e suite boots a dev server via `tests/setup.ts` and drives it with
-Puppeteer. It needs a working browser binary (Puppeteer fetches one on
-`npm install`) and a free port. Don't tag a release if the e2e suite is red.
+`tests/harness.ts` starts servers on free ports with empty data directories, and
+a stand-in for the model and speech servers; `tests/e2e/browser.ts` drives the
+page by the words on it. Nothing touches a LibreNotebook you have running. Don't
+tag a release if anything is red.
 
 ## What lives where
 
-- **App version** — `neutralino.config.json` (`.version`). Read at build time by
-  `scripts/build.sh` and at runtime by `src/lib/version.ts`.
-- **Build scripts**
-  - `scripts/build.sh` — common step. Cross-compiles the server with
-    `deno compile --target=<triple>`, picks the right Neutralino native binary,
-    and produces a generic staging dir at `dist/staging/`. Honours
-    `LN_TARGET_OS` (linux|macos|windows) and `LN_TARGET_ARCH` (x86_64|aarch64);
-    defaults to host.
-  - `scripts/build-deb.sh`, `scripts/build-rpm.sh`, `scripts/build-appimage.sh`
-    — Linux packagers. Both archs supported.
-  - `scripts/build-macos.sh` — `.dmg` via `hdiutil` (macOS only). Bundle layout:
-    `LibreNotebook.app/Contents/{MacOS,Resources}`.
-  - `scripts/build-windows.sh` — NSIS installer via `makensis`. Per-user
-    install, Start Menu + Desktop shortcuts, registered uninstaller.
-  - The Linux launcher heredoc still lives inside `scripts/build.sh`; the macOS
-    launcher is in `scripts/build-macos.sh`; the Windows launcher
-    (`librenotebook.bat`) is in `scripts/build-windows.sh`.
-- **Cross-compile caveats** — npm packages with native addons (e.g.
-  `better-sqlite3`) ship prebuilt `.node` files for the _current_ npm install's
-  host. The release CI sidesteps this by running each platform on its own native
-  runner. Locally, `deno task build:deb` on Linux x86_64 works for that target,
-  but `LN_TARGET_OS=macos … deno task build:macos` from a Linux host produces a
-  binary that won't load `better-sqlite3`. Use a real macOS / Windows machine
-  (or the CI workflow) for non-host builds.
-- **Run modes** — server vs window selection happens in the launcher. Window
-  mode forces `MULTI_USER=0` _before_ the server starts so `.env`'s
-  `MULTI_USER=1` cannot take effect. See the heredoc in `scripts/build.sh` and
-  the regression test `tests/04_settings_lock.test.ts`.
-- **Data directories** — `src/lib/paths.ts` (platformdirs-equivalent for Linux:
-  `$XDG_DATA_HOME/librenotebook`, etc.).
-- **Env schema** — `.env.example` is the source of truth.
-  `src/lib/env-config.ts` parses it; `src/lib/settings-guard.ts` decides which
-  onboarding fields lock when the corresponding env var is set.
-- **Tests** — `tests/` (see _CI expectations_ for the layer split). Setup helper
-  at `tests/setup.ts`.
+- **`src/lib/`** — everything that isn't about HTTP or the screen: storage
+  (JSON files), ingest, search, chat, Studio, speech, settings from the
+  environment. `types.ts` is shared with the web app.
+- **`src/server/`** — the server. `main.ts` → `cli.ts` (commands) →
+  `listener.ts` (which address) → `app.ts` (routes, who may do what) →
+  `routes/`. `accounts.ts` is Better Auth plus approval and invites.
+  `window.ts` opens the desktop window.
+- **`src/web/`** — the web app, Solid 2. `pages/`, `notebook/` (the open
+  notebook), `studio/`, `settings/`, `components/`, `lib/`. `sw.js` is the
+  service worker of server mode. Colours and shared styles are in `styles.css`.
+- **App version** — `neutralino.config.json` (`.version`), read by
+  `src/lib/version.ts` and the build scripts.
+- **Build scripts** — `scripts/build.sh` is the common step: the web app, then
+  `scripts/compile.ts` puts it into one program with the server and Bun, then
+  Neutralino's binary next to it. It produces `dist/staging/` and, for Linux,
+  `dist/AppDir/`. Honours `LN_TARGET_OS` (linux|macos|windows) and
+  `LN_TARGET_ARCH` (x86_64|aarch64). `build-deb.sh`, `build-rpm.sh`,
+  `build-appimage.sh`, `build-macos.sh` and `build-windows.sh` (with
+  `installer.nsi`) pack that up.
+- **Cross-compiling** works from any machine to any other, because no dependency
+  has native code. Keep it that way: check a new dependency for `.node` files.
+  Only the `.dmg` needs a Mac, for `hdiutil` and `codesign`.
+- **Data directories** — `src/lib/base-dir.ts` (per system) and
+  `src/lib/paths.ts` (per account). With accounts on, everyone's data is in
+  `users/<id>/`, except the first account's, which stays in the base directory:
+  so notebooks from before aren't moved, and turning accounts off brings them
+  back.
+- **Env schema** — `.env.example` is the source of truth. Models, speech and
+  mail: `src/lib/env-config.ts`. Server: `src/lib/server-config.ts`.
+
+## How it runs
+
+- **Window, server, configured.** The installed program opens its window unless
+  told `server`; from source it does what Settings and the environment say. In
+  window mode only `PORT` is read from the environment, so a stray `.env` can't
+  put a sign-in page in front of a desktop app; Settings still can.
+- **Server mode** (Settings, `SERVER_MODE`, or the `server` command) listens on
+  all addresses and has accounts unless `MULTI_USER=0`. The first account is the
+  admin; `SIGNUP_POLICY` decides about the rest, with `approval` as the default.
+- **Development.** `bun run dev` runs Vite on 5173, which passes `/api` on to a
+  server on 5174. `WEB_PORT` and `API_PORT` change them.
+- **Requests from members** never reach the server's own network:
+  use `guardedFetch` from `src/lib/net-guard.ts` for every address a user can
+  enter. Requests that change something must come from our own pages; see
+  `src/server/origin.ts`.
+
+## Solid 2
+
+It isn't Solid 1. What catches people out:
+
+- `createEffect(compute, apply)` takes two functions; only the first tracks.
+- A signal read right after writing it still has the old value.
+- Don't read props or signals at the top of a component; wrap a deliberate one
+  in `untrack`.
+- Store setters change a draft. To replace an item, use `reconcile`.
+- Data comes from async `createMemo`s, shown through `<Loading>` and
+  `<Errored>`; `refresh(memo)` loads it again.
+
+Run `bun run dev` with the browser's console open: Solid explains most mistakes
+there.
 
 ## Quick checklist before tagging
 
-- [ ] `deno task check` passes (fmt + lint + type-check)
-- [ ] `deno task test` passes (all three layers)
+- [ ] `bun run check` passes (format + lint + types)
+- [ ] `bun run test` passes (all three layers)
 - [ ] `neutralino.config.json` version bumped
 - [ ] README and `.env.example` reflect any new knobs
 - [ ] Release commit message summarises what's in the release

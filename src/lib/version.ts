@@ -1,17 +1,9 @@
-// Single source of truth for the app's version string. Read at server
-// start from `neutralino.config.json` so we don't have to keep two
-// fields in sync.
+// The version lives in neutralino.config.json so the desktop shell, the
+// packaging scripts and the app can't disagree. Importing the JSON means
+// `bun build --compile` bakes it into the binary.
 
-let cached: string | null = null;
+import config from "../../neutralino.config.json" with { type: "json" };
 
 export function getVersion(): string {
-  if (cached) return cached;
-  try {
-    const txt = Deno.readTextFileSync("./neutralino.config.json");
-    const m = txt.match(/"version"\s*:\s*"([^"]+)"/);
-    cached = m?.[1] ?? "0.0.0";
-  } catch {
-    cached = "0.0.0";
-  }
-  return cached;
+  return config.version;
 }

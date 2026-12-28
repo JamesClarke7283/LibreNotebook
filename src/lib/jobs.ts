@@ -2,10 +2,11 @@
 // generation flow to persist {start → refine* → finalise} state across
 // HTTP round-trips without keeping anything in memory.
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { dataDir } from "./paths.ts";
 import type { InfographicParams } from "./infographic.ts";
+import { dataDir } from "./paths.ts";
+import { readJsonOrNull, writeJson } from "./storage.ts";
 
 function jobsDir(notebookId: string): string {
   return join(dataDir(), "notebooks", notebookId, "jobs");
@@ -31,31 +32,20 @@ export async function createJob(
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const job: InfographicJob = { ...init, id, createdAt: now, updatedAt: now };
-  await mkdir(jobsDir(job.notebookId), { recursive: true });
-  await writeFile(jobPath(job.notebookId, id), JSON.stringify(job, null, 2));
+  await writeJson(jobPath(job.notebookId, id), job);
   return job;
 }
 
-export async function readJob(
+export function readJob(
   notebookId: string,
   jobId: string,
 ): Promise<InfographicJob | null> {
-  try {
-    const txt = await readFile(jobPath(notebookId, jobId), "utf8");
-    return JSON.parse(txt) as InfographicJob;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  return readJsonOrNull<InfographicJob>(jobPath(notebookId, jobId));
 }
 
 export async function writeJob(job: InfographicJob): Promise<void> {
   job.updatedAt = new Date().toISOString();
-  await mkdir(jobsDir(job.notebookId), { recursive: true });
-  await writeFile(
-    jobPath(job.notebookId, job.id),
-    JSON.stringify(job, null, 2),
-  );
+  await writeJson(jobPath(job.notebookId, job.id), job);
 }
 
 export async function deleteJob(

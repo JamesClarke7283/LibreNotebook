@@ -1,38 +1,29 @@
 // Tiny SMTP helper. Builds a nodemailer transport from $SMTP_* env vars
 // and exposes a single `sendEmail({to, subject, text, html?})`. Returns
-// `null` (does not throw) when no SMTP host is configured — callers
+// `false` (does not throw) when no SMTP host is configured — callers
 // then know to skip / log instead of failing the request.
 
+import nodemailer, { type Transporter } from "nodemailer";
 import { envSmtpConfig } from "./env-config.ts";
-import { getLogger } from "./logger.ts";
+import { errorMessage, getLogger } from "./logger.ts";
 
-// deno-lint-ignore no-explicit-any
-let cachedTransport: any | null = null;
-let probedNoSmtp = false;
 const log = getLogger("email");
+let transport: Transporter | null = null;
 
-// deno-lint-ignore no-explicit-any
-async function getTransport(): Promise<any | null> {
-  if (cachedTransport) return cachedTransport;
-  if (probedNoSmtp) return null;
+export function emailEnabled(): boolean {
+  return envSmtpConfig() !== null;
+}
+
+function getTransport(): Transporter | null {
   const smtp = envSmtpConfig();
-  if (!smtp) {
-    probedNoSmtp = true;
-    return null;
-  }
-  // deno-lint-ignore no-explicit-any
-  const nodemailer: any = await import("nodemailer");
-  const create = nodemailer.createTransport ??
-    nodemailer.default?.createTransport;
-  cachedTransport = create({
+  if (!smtp) return null;
+  transport ??= nodemailer.createTransport({
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,
-    auth: smtp.user
-      ? { user: smtp.user, pass: smtp.pass ?? "" }
-      : undefined,
+    auth: smtp.user ? { user: smtp.user, pass: smtp.pass ?? "" } : undefined,
   });
-  return cachedTransport;
+  return transport;
 }
 
 export interface MailMessage {
@@ -43,7 +34,7 @@ export interface MailMessage {
 }
 
 export async function sendEmail(msg: MailMessage): Promise<boolean> {
-  const t = await getTransport();
+  const t = getTransport();
   if (!t) {
     log.warn("SMTP not configured — would have sent", {
       to: msg.to,
@@ -65,7 +56,7 @@ export async function sendEmail(msg: MailMessage): Promise<boolean> {
   } catch (err) {
     log.warn("email send failed", {
       to: msg.to,
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     });
     return false;
   }

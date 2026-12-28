@@ -3,11 +3,20 @@
 // result is persisted onto the Notebook record itself so it survives
 // reload and the UI just reads it.
 
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import {
+  type AIMessageChunk,
+  HumanMessage,
+  SystemMessage,
+} from "@langchain/core/messages";
 import { buildChatModel } from "./llm.ts";
-import { listSources } from "./storage.ts";
-import { getLogger } from "./logger.ts";
-import type { AppSettings } from "./types.ts";
+import { errorMessage, getLogger } from "./logger.ts";
+import {
+  getNotebook,
+  getSettings,
+  listSources,
+  updateNotebook,
+} from "./storage.ts";
+import type { AppSettings, Notebook } from "./types.ts";
 
 const log = getLogger("summary");
 
@@ -15,8 +24,7 @@ const PER_SOURCE_CHARS = 2_000;
 const MAX_SOURCES = 10;
 const MAX_TOTAL_CHARS = 20_000;
 
-const SYSTEM_PROMPT =
-  `You are an expert research assistant. Given excerpts from a user's
+const SYSTEM_PROMPT = `You are an expert research assistant. Given excerpts from a user's
 saved sources, do two things:
 
 1. Write a concise overview (1–2 short paragraphs, no headings, no
@@ -77,9 +85,10 @@ function parseQuestions(text: string): string[] {
  * Split summary text from the trailing questions block. Heuristic: the
  * first occurrence of "Suggested questions" (case-insensitive).
  */
-function splitSummaryAndQuestions(
-  raw: string,
-): { summary: string; questionsBlock: string } {
+function splitSummaryAndQuestions(raw: string): {
+  summary: string;
+  questionsBlock: string;
+} {
   const trimmed = raw.trim();
   const idx = trimmed.search(/(?:^|\n)\s*Suggested questions\s*:?/i);
   if (idx === -1) {
@@ -142,7 +151,7 @@ export async function generateSummaryAndQuestions(
       elapsedSec: Math.floor((Date.now() - invokeStart) / 1000),
     });
   }, 10_000);
-  let reply;
+  let reply: AIMessageChunk;
   try {
     reply = await model.invoke(
       [
@@ -162,17 +171,20 @@ export async function generateSummaryAndQuestions(
   });
 
   // LangChain message content can be string or rich array; coerce.
-  const text = typeof reply.content === "string"
-    ? reply.content
-    : (Array.isArray(reply.content)
-      ? reply.content.map((c) =>
-        typeof c === "string"
-          ? c
-          : "text" in c
-          ? (c as { text: string }).text
-          : ""
-      ).join("")
-      : String(reply.content));
+  const text =
+    typeof reply.content === "string"
+      ? reply.content
+      : Array.isArray(reply.content)
+        ? reply.content
+            .map((c) =>
+              typeof c === "string"
+                ? c
+                : "text" in c
+                  ? (c as { text: string }).text
+                  : "",
+            )
+            .join("")
+        : String(reply.content);
 
   const { summary, questionsBlock } = splitSummaryAndQuestions(text);
   const suggestedQuestions = parseQuestions(questionsBlock || text);
@@ -186,4 +198,52 @@ export async function generateSummaryAndQuestions(
     summary: summary || text.trim(),
     suggestedQuestions,
   };
+}
+
+/** A "generating" job older than this was orphaned: the server restarted,
+ *  or the model hung past the 3-minute timeout above. */
+const STALE_MS = 5 * 60 * 1000;
+
+export function summaryInFlight(nb: Notebook): boolean {
+  if (nb.summaryStatus !== "generating") return false;
+  const started = Date.parse(nb.summaryStartedAt ?? "");
+  return !Number.isNaN(started) && Date.now() - started <= STALE_MS;
+}
+
+/** Start writing the overview in the background. Returns false when one is
+ *  already being written. */
+export async function startSummary(notebookId: string): Promise<boolean> {
+  const nb = await getNotebook(notebookId);
+  if (!nb || summaryInFlight(nb)) return false;
+  await updateNotebook(notebookId, {
+    summaryStatus: "generating",
+    summaryStartedAt: new Date().toISOString(),
+    summaryError: undefined,
+  });
+  void writeSummary(notebookId);
+  return true;
+}
+
+async function writeSummary(notebookId: string): Promise<void> {
+  try {
+    const settings = await getSettings();
+    if (!settings) throw new Error("No model is set up yet.");
+    const result = await generateSummaryAndQuestions(settings, notebookId);
+    await updateNotebook(notebookId, {
+      ...(result && {
+        summary: result.summary,
+        suggestedQuestions: result.suggestedQuestions,
+        summaryGeneratedAt: new Date().toISOString(),
+      }),
+      summaryStatus: "idle",
+      summaryError: undefined,
+    });
+  } catch (err) {
+    const msg = errorMessage(err);
+    log.warn("summary failed", { notebookId, error: msg });
+    await updateNotebook(notebookId, {
+      summaryStatus: "failed",
+      summaryError: msg,
+    }).catch(() => {});
+  }
 }

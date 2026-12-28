@@ -1,0 +1,12 @@
+# Only what the build needs. In particular no .env: settings are passed to
+# the container, they don't belong in the image.
+*
+!package.json
+!bun.lock
+!tsconfig.json
+!vite.config.ts
+!neutralino.config.json
+!index.html
+!public
+!src
+!scripts/compile.ts

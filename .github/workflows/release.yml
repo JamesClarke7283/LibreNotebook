@@ -8,15 +8,13 @@ name: Release
 #   3. Manual `workflow_dispatch` — useful for re-publishing the
 #      current version's artefacts.
 #
-# The build fans out across five native runners, one per supported
-# (os, arch) combination. Native runners avoid the cross-compile pain
-# of npm packages with native addons (better-sqlite3 in particular).
+# One job per system, each on a machine of its own kind, so the packages are
+# made with that system's tools:
 #
-#   linux-x86_64    ubuntu-latest          .deb / .rpm / AppImage
-#   linux-aarch64   ubuntu-24.04-arm       .deb / .rpm / AppImage
-#   macos-x86_64    macos-13               .dmg
-#   macos-aarch64   macos-14               .dmg
-#   windows-x86_64  windows-latest         NSIS Setup .exe
+#   linux-x86_64    ubuntu-latest       .deb / .rpm / AppImage
+#   linux-aarch64   ubuntu-24.04-arm    .deb / .rpm / AppImage
+#   macos-aarch64   macos-latest        .dmg
+#   windows-x86_64  windows-latest      NSIS Setup .exe
 #
 # A final `release` job downloads every artefact and publishes them as
 # a single GitHub Release tagged `v<version>`.
@@ -39,10 +37,10 @@ jobs:
   resolve-version:
     runs-on: ubuntu-latest
     outputs:
-      new:  ${{ steps.version.outputs.new }}
+      new: ${{ steps.version.outputs.new }}
       skip: ${{ steps.version.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -88,12 +86,10 @@ jobs:
             runs_on: ubuntu-24.04-arm
             ln_os: linux
             ln_arch: aarch64
-          # Intel macOS (macos-13) was retired from free public-repo
-          # queues in 2026; jobs sit in `Waiting for a runner...`
-          # indefinitely. Apple Silicon-only for now. Re-add via
-          # cross-compile from macos-14 if Intel demand surfaces.
+          # No Intel Macs: `bun run build:macos:x64` on an Apple Silicon
+          # one makes a .dmg for them if someone asks.
           - target: macos-aarch64
-            runs_on: macos-14
+            runs_on: macos-latest
             ln_os: macos
             ln_arch: aarch64
           - target: windows-x86_64
@@ -105,35 +101,17 @@ jobs:
     name: build (${{ matrix.target }})
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
+      # The version is in package.json.
+      - uses: oven-sh/setup-bun@v2
 
-      # ---------------- Linux deps (apply to both x86_64 and aarch64).
-      - name: Install Linux deps
+      - name: Install rpmbuild (Linux)
         if: matrix.ln_os == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            dpkg-dev \
-            rpm \
-            librsvg2-bin \
-            fuse \
-            libfuse2 \
-            file
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm file
 
-      # ---------------- macOS deps (librsvg for icon rendering).
-      - name: Install macOS deps
-        if: matrix.ln_os == 'macos'
-        run: |
-          brew update
-          brew install librsvg || true
-
-      # ---------------- Windows deps (Chocolatey is preinstalled on
-      #     `windows-latest`, but NSIS itself isn't — install it).
       - name: Install NSIS (Windows)
         if: matrix.ln_os == 'windows'
         shell: pwsh
@@ -145,58 +123,14 @@ jobs:
             exit 1
           }
 
-      - name: Cache Deno deps
-        uses: actions/cache@v4
-        with:
-          # actions/cache treats the path list as patterns; missing
-          # paths are silently ignored, so it's fine to list all three
-          # OS conventions in every job. Forward slashes work in all.
-          path: |
-            ~/.cache/deno
-            ~/Library/Caches/deno
-            ~/AppData/Local/deno
-            node_modules
-          key: deps-${{ matrix.target }}-${{ hashFiles('package-lock.json', 'deno.lock') }}
-          restore-keys: |
-            deps-${{ matrix.target }}-
+      # Neutralino's binaries are fetched by scripts/build.sh.
+      - run: bun install --frozen-lockfile
 
-      - name: Install deps
-        shell: bash
-        run: |
-          # Three-step install. All are required:
-          #
-          # 1. npm install — produces a flat node_modules/<pkg>/ tree.
-          #    Vite (under Deno) and Deno's npm: resolver both walk
-          #    this for npm packages. The flat layout sidesteps Deno's
-          #    auto-mode symlink layout, which is unreliable on
-          #    Windows (NTFS junctions break Node's CJS require()
-          #    walk for transitives like source-map-js, semver, …).
-          #    --legacy-peer-deps: better-auth's peerOptional on
-          #    better-sqlite3@^12 conflicts with our pinned ^11. The
-          #    peer is optional so the conflict is benign.
-          npm install --no-audit --no-fund --legacy-peer-deps
-          # 2. deno install — populates the global Deno cache with
-          #    jsr: specifiers and resolves jsr: → https: in
-          #    deno.lock. Without this, Vite's @deno/loader plugin
-          #    fails with "jsr: specifiers must be resolved to an
-          #    https: specifier before being loaded" when it hits
-          #    things like jsr:@fresh/core/runtime-client.
-          #    With nodeModulesDir: "manual" in deno.json this
-          #    *doesn't* touch node_modules — npm's flat layout
-          #    survives.
-          deno install
-          # 3. Fetch Neutralino native binaries into bin/. This dir
-          #    is gitignored (binaries are large and per-arch);
-          #    @neutralinojs/neu downloads the matching set on demand.
-          #    Required for windowed-mode bundling on every platform.
-          npx -y @neutralinojs/neu update
-
-      # ---------------- Builds.
       - name: Build (Linux)
         if: matrix.ln_os == 'linux'
         shell: bash
         env:
-          LN_TARGET_OS:   ${{ matrix.ln_os }}
+          LN_TARGET_OS: ${{ matrix.ln_os }}
           LN_TARGET_ARCH: ${{ matrix.ln_arch }}
         run: |
           bash scripts/build-deb.sh
@@ -207,7 +141,7 @@ jobs:
         if: matrix.ln_os == 'macos'
         shell: bash
         env:
-          LN_TARGET_OS:   ${{ matrix.ln_os }}
+          LN_TARGET_OS: ${{ matrix.ln_os }}
           LN_TARGET_ARCH: ${{ matrix.ln_arch }}
         run: |
           bash scripts/build-macos.sh
@@ -216,7 +150,7 @@ jobs:
         if: matrix.ln_os == 'windows'
         shell: bash
         env:
-          LN_TARGET_OS:   ${{ matrix.ln_os }}
+          LN_TARGET_OS: ${{ matrix.ln_os }}
           LN_TARGET_ARCH: ${{ matrix.ln_arch }}
         run: |
           bash scripts/build-windows.sh
@@ -228,7 +162,7 @@ jobs:
       # ---------------- Upload artefacts to a per-target slot. The
       #     `release` job below downloads all of them at once.
       - name: Upload artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: librenotebook-${{ matrix.target }}
           if-no-files-found: error
@@ -247,7 +181,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -256,7 +190,7 @@ jobs:
         run: ls -la artifacts/
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.resolve-version.outputs.new }}
           name: LibreNotebook v${{ needs.resolve-version.outputs.new }}

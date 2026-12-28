@@ -1,25 +1,21 @@
-# dotenv environment variable files
+# Settings and secrets
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+!.env.example
 
-# Fresh build directory
-_fresh/
-dist/
-# npm + other dependencies
+# Dependencies
 node_modules/
-vendor/
 
-# Neutralinojs
+# What the build makes
+build/
+dist/
+
+# Neutralino's binaries, fetched by `bun run neu:update`
 bin/
 .tmp/
 .storage/
 
-# LibreNotebook runtime data (Deno KV, vector store JSON)
+# Notebooks from before they moved to the user's data directory
 .data/
 
-# Logs
 *.log
-

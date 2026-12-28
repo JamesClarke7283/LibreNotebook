@@ -7,8 +7,8 @@ import type { AppSettings } from "./types.ts";
 export function isFullyConfigured(s: AppSettings | null): boolean {
   if (!s) return false;
   const { llm, embedding } = s;
-  if (!llm || !llm.baseUrl?.trim() || !llm.model?.trim()) return false;
-  if (!embedding || !embedding.baseUrl?.trim() || !embedding.model?.trim()) {
+  if (!llm?.baseUrl?.trim() || !llm.model?.trim()) return false;
+  if (!embedding?.baseUrl?.trim() || !embedding.model?.trim()) {
     return false;
   }
   return true;

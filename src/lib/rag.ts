@@ -9,29 +9,37 @@
 // Text is the only thing that gets embedded; images ride along
 // in-context.
 //
-// Wire format (one JSON object per line, terminated by '\n'):
+// `answerQuestion` yields events; the chat route turns them into NDJSON
+// (one JSON object per line) and saves the finished message:
 //
 //   {"type":"citations","citations":[{index,sourceId,sourceName,content}, …]}
 //   {"type":"token","text":"…"}            // many of these
-//   {"type":"done"}
-//   {"type":"error","error":"…"}           // on failure (instead of done)
+//   {"type":"highlights","ranges":[{index,ranges}, …]}
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
-import { StringOutputParser } from "@langchain/core/output_parsers";
 import type { Document } from "@langchain/core/documents";
-import { buildChatModel } from "./llm.ts";
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+} from "@langchain/core/messages";
+import { StringOutputParser } from "@langchain/core/output_parsers";
 import { buildEmbeddings } from "./embeddings.ts";
-import { similaritySearch } from "./vectorstore.ts";
-import { getSource, imagesDir } from "./storage.ts";
+import { buildChatModel } from "./llm.ts";
 import { getLogger } from "./logger.ts";
-import type { AppSettings, ChatMessage, Citation } from "./types.ts";
+import { getSource, imagesDir } from "./storage.ts";
+import type {
+  AppSettings,
+  ChatMessage,
+  Citation,
+  CitationRange,
+} from "./types.ts";
+import { similaritySearch } from "./vectorstore.ts";
 
 const log = getLogger("rag");
 
-const SYSTEM_PROMPT =
-  `You are LibreNotebook, an open-source NotebookLM-style assistant.
+const SYSTEM_PROMPT = `You are LibreNotebook, an open-source NotebookLM-style assistant.
 Answer the user's question using ONLY the context excerpts below. Each
 excerpt is prefixed with a numeric tag like [1], [2]. When you use
 information from an excerpt you MUST cite it inline using that tag, e.g.
@@ -54,15 +62,15 @@ const MAX_IMAGES_PER_TURN = 6;
 /** Per-source cap so one image-heavy source can't crowd out others. */
 const MAX_IMAGES_PER_SOURCE = 3;
 
-export interface RagStreamHandle {
-  stream: ReadableStream<Uint8Array>;
-  citations: Citation[];
-}
+export type AnswerEvent =
+  | { type: "citations"; citations: Citation[] }
+  | { type: "token"; text: string }
+  | {
+      type: "highlights";
+      ranges: Array<{ index: number; ranges: CitationRange[] }>;
+    };
 
-interface ImagePart {
-  type: "image_url";
-  image_url: { url: string };
-}
+type ImagePart = { type: "image_url"; image_url: { url: string } };
 
 /**
  * Read each cited source, pull a few images off it, and return them as
@@ -91,11 +99,11 @@ async function gatherSourceImages(
         const mime = img.filename.endsWith(".png")
           ? "image/png"
           : img.filename.endsWith(".webp")
-          ? "image/webp"
-          : img.filename.endsWith(".gif")
-          ? "image/gif"
-          : "image/jpeg";
-        const base64 = uint8ToBase64(bytes);
+            ? "image/webp"
+            : img.filename.endsWith(".gif")
+              ? "image/gif"
+              : "image/jpeg";
+        const base64 = bytes.toString("base64");
         parts.push({
           type: "image_url",
           image_url: { url: `data:${mime};base64,${base64}` },
@@ -211,26 +219,12 @@ export function extractCitationRanges(
   return merged;
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  // Avoid `String.fromCharCode(...bytes)` exploding the call stack on
-  // big buffers by chunking.
-  let s = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    s += String.fromCharCode.apply(
-      null,
-      Array.from(bytes.subarray(i, i + chunk)),
-    );
-  }
-  return btoa(s);
-}
-
-export async function streamRagAnswer(
+export async function* answerQuestion(
   settings: AppSettings,
   notebookId: string,
   history: ChatMessage[],
   question: string,
-): Promise<RagStreamHandle> {
+): AsyncGenerator<AnswerEvent> {
   const llm = await buildChatModel(settings.llm);
   const embeddings = buildEmbeddings(settings.embedding);
 
@@ -262,14 +256,15 @@ export async function streamRagAnswer(
   const citations: Citation[] = docs.map((d, i) => ({
     index: i + 1,
     sourceId: (d.metadata as { sourceId?: string }).sourceId ?? "unknown",
-    sourceName: (d.metadata as { sourceName?: string }).sourceName ??
-      "Untitled source",
+    sourceName:
+      (d.metadata as { sourceName?: string }).sourceName ?? "Untitled source",
     content: d.pageContent,
   }));
 
-  const context = citations.length > 0
-    ? citations.map((c) => `[${c.index}] ${c.content}`).join("\n\n")
-    : "(no saved sources yet — answer that the notebook has no sources)";
+  const context =
+    citations.length > 0
+      ? citations.map((c) => `[${c.index}] ${c.content}`).join("\n\n")
+      : "(no saved sources yet — answer that the notebook has no sources)";
 
   const imageParts = await gatherSourceImages(
     notebookId,
@@ -284,87 +279,47 @@ export async function streamRagAnswer(
   // because we need a multimodal `content: [...]` array on the user
   // message — a shape ChatPromptTemplate's string templating doesn't
   // model directly.
-  const messages: Array<SystemMessage | HumanMessage> = [
+  const messages: Array<SystemMessage | HumanMessage | AIMessage> = [
     new SystemMessage(`${SYSTEM_PROMPT}\n\nContext:\n${context}`),
   ];
   for (const m of history.slice(-10)) {
-    if (m.role === "user") messages.push(new HumanMessage(m.content));
-    else {
-      // Treat assistant turns as plain SystemMessages addressed to the
-      // model — close enough for short histories and avoids importing
-      // AIMessage.
-      messages.push(new SystemMessage(`Previous assistant: ${m.content}`));
-    }
+    messages.push(
+      m.role === "user"
+        ? new HumanMessage(m.content)
+        : new AIMessage(m.content),
+    );
   }
   if (imageParts.length > 0) {
     messages.push(
       new HumanMessage({
-        content: [
-          { type: "text", text: question },
-          ...imageParts,
-        ],
+        content: [{ type: "text", text: question }, ...imageParts],
       }),
     );
   } else {
     messages.push(new HumanMessage(question));
   }
 
-  const parser = new StringOutputParser();
-  const tokenStream = await llm.pipe(parser).stream(messages);
+  // Citations go out first so the client knows what each [N] points at
+  // before any marker arrives.
+  yield { type: "citations", citations };
 
-  const encoder = new TextEncoder();
-  const writeLine = (
-    controller: ReadableStreamDefaultController<Uint8Array>,
-    obj: unknown,
-  ) => controller.enqueue(encoder.encode(JSON.stringify(obj) + "\n"));
+  const tokens = await llm.pipe(new StringOutputParser()).stream(messages);
+  let answer = "";
+  for await (const text of tokens) {
+    if (!text) continue;
+    answer += text;
+    yield { type: "token", text };
+  }
 
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      // Emit citations first so the client can render the popover targets
-      // before any [N] markers arrive. Ranges are computed and emitted
-      // on a follow-up `highlights` message after the stream completes
-      // (we need the full answer text to find quoted spans).
-      writeLine(controller, { type: "citations", citations });
-      let assembled = "";
-      try {
-        for await (const chunk of tokenStream) {
-          if (chunk) {
-            assembled += chunk;
-            writeLine(controller, { type: "token", text: chunk });
-          }
-        }
-        // Compute span highlights and mutate the citations in place
-        // so the persisted message stores them too (the route handler
-        // saves these citations after the stream resolves).
-        for (const c of citations) {
-          c.ranges = extractCitationRanges(c.content, assembled);
-        }
-        const totalRanges = citations.reduce(
-          (a, c) => a + (c.ranges?.length ?? 0),
-          0,
-        );
-        log.info("citation highlights computed", {
-          notebookId,
-          citations: citations.length,
-          totalRanges,
-        });
-        writeLine(controller, {
-          type: "highlights",
-          ranges: citations.map((c) => ({
-            index: c.index,
-            ranges: c.ranges ?? [],
-          })),
-        });
-        writeLine(controller, { type: "done" });
-      } catch (err) {
-        writeLine(controller, {
-          type: "error",
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      controller.close();
-    },
+  // Finding quoted sentences needs the whole answer, so highlights follow.
+  const ranges = citations.map((c) => ({
+    index: c.index,
+    ranges: extractCitationRanges(c.content, answer),
+  }));
+  log.info("citation highlights computed", {
+    notebookId,
+    citations: citations.length,
+    totalRanges: ranges.reduce((n, r) => n + r.ranges.length, 0),
   });
-
-  return { stream, citations };
+  yield { type: "highlights", ranges };
 }

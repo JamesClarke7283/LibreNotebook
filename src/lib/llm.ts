@@ -9,9 +9,9 @@
 // The "auto" lookup is cached in-process per (baseUrl, model) so we don't
 // re-query Ollama on every chat turn.
 
-import { ChatOpenAI } from "@langchain/openai";
-import { ChatOllama } from "@langchain/ollama";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { ChatOllama } from "@langchain/ollama";
+import { ChatOpenAI } from "@langchain/openai";
 import { getLogger } from "./logger.ts";
 import type { LlmProviderConfig } from "./types.ts";
 
@@ -32,15 +32,12 @@ export async function fetchOllamaContextLength(
   log.info("ollama /api/show probe start", { baseUrl, model });
   const t0 = Date.now();
   try {
-    const res = await fetch(
-      baseUrl.replace(/\/+$/, "") + "/api/show",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model }),
-        signal: AbortSignal.timeout(8_000),
-      },
-    );
+    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/api/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!res.ok) {
       log.warn("ollama /api/show non-OK", {
         model,
@@ -49,7 +46,7 @@ export async function fetchOllamaContextLength(
       });
       return null;
     }
-    const json = await res.json() as {
+    const json = (await res.json()) as {
       model_info?: Record<string, unknown>;
     };
     const info = json.model_info ?? {};

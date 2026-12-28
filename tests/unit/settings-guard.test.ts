@@ -1,58 +1,21 @@
-// Unit tests for src/lib/settings-guard.ts.
-
-import { assertEquals } from "jsr:@std/assert@^1";
+import { expect, test } from "bun:test";
 import { isFullyConfigured } from "../../src/lib/settings-guard.ts";
+import type { AppSettings } from "../../src/lib/types.ts";
 
-Deno.test("isFullyConfigured returns false for null / undefined", () => {
-  assertEquals(isFullyConfigured(null), false);
+const settings = (llm: string, embedding: string): AppSettings => ({
+  llm: {
+    provider: "openai",
+    baseUrl: "http://x",
+    model: llm,
+    hasVision: false,
+  },
+  embedding: { provider: "openai", baseUrl: "http://x", model: embedding },
+  configuredAt: "2026-01-01",
 });
 
-Deno.test("isFullyConfigured needs both LLM and embedding base+model", () => {
-  assertEquals(
-    isFullyConfigured({
-      llm: {
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
-        hasVision: false,
-      },
-      embedding: { provider: "openai", baseUrl: "", model: "" },
-      configuredAt: "2025-01-01",
-    }),
-    false,
-    "missing embedding should fail",
-  );
-
-  assertEquals(
-    isFullyConfigured({
-      llm: { provider: "openai", baseUrl: "", model: "", hasVision: false },
-      embedding: {
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "text-embedding-3-small",
-      },
-      configuredAt: "2025-01-01",
-    }),
-    false,
-    "missing LLM should fail",
-  );
-
-  assertEquals(
-    isFullyConfigured({
-      llm: {
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "gpt-4o-mini",
-        hasVision: false,
-      },
-      embedding: {
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        model: "text-embedding-3-small",
-      },
-      configuredAt: "2025-01-01",
-    }),
-    true,
-    "both populated should succeed",
-  );
+test("both models have to be there", () => {
+  expect(isFullyConfigured(null)).toBe(false);
+  expect(isFullyConfigured(settings("a", ""))).toBe(false);
+  expect(isFullyConfigured(settings(" ", "b"))).toBe(false);
+  expect(isFullyConfigured(settings("a", "b"))).toBe(true);
 });

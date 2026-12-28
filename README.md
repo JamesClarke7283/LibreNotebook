@@ -1,342 +1,173 @@
 # LibreNotebook
 
-> An open-source NotebookLM. Pick any AI provider you want — OpenAI-compatible API or a local Ollama — feed it sources, ask grounded questions, and generate Mermaid infographics. Built on Deno + Fresh + LangChain.js.
+An open-source NotebookLM. Put PDFs, web pages, videos and notes in a notebook, ask questions, and get answers that show which passages they came from. Turn the sources into reports, flashcards, slides, audio and more. It works with models on your own computer through [Ollama](https://ollama.com/), and with every service that speaks OpenAI's API.
 
-## Screenshots
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notebook-dark.png">
+  <img alt="A notebook: sources on the left, a question with a cited answer in the middle, the Studio on the right" src="docs/screenshots/notebook-light.png">
+</picture>
 
-| Main menu | Notebook view |
-|-----------|---------------|
-| ![Main menu](docs/screenshots/main-menu.png) | ![Notebook view](docs/screenshots/notebook-view.png) |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/shelf-dark.png">
+  <img alt="The shelf with all notebooks as coloured exercise books" src="docs/screenshots/shelf-light.png">
+</picture>
 
----
+## What it does
 
-## Features
+- **Sources.** PDFs, web pages, YouTube videos (their transcript) and pasted text. Pictures in PDFs and pages are kept for models that can look at them.
+- **Answers you can check.** Each source has its own highlighter colour. A citation opens the source with the quoted sentences marked. Ask again to get another answer next to the first.
+- **Studio.** Audio conversations, narrated video slides, slide decks, mind maps, reports, flashcards, quizzes, infographics and tables, each in the language and length you choose. Save them as files or into the notebook's note.
+- **Speech.** Your browser reads audio and video aloud, or a speech server records them. See [Speech](#speech).
+- **Light and dark**, or whatever your device is set to.
+- **For yourself or for several people.** A desktop window, or [server mode](#server-mode) with accounts that you can install as an app on phones and other computers.
 
-**Notebooks dashboard**
-- Create, **rename** (inline), **delete** (with confirm), and sort notebooks
-- Sort by *Most recent*, *Oldest first*, *A → Z*, *Z → A*
+## Install
 
-**Sources** — paste anything, retrieval is text-based but the LLM can look at images in-context when it has vision
-- **Paste text** snippets
-- **Fetch URL** — Mozilla **Readability** strips the page to its readable article, downloads inline images
-- **YouTube** — `yt-dlp` pulls the video's transcript (manual subs preferred, auto-captions otherwise)
-- **PDF upload** — Mozilla **PDF.js** extracts text + embedded raster images
-- Per-source delete + status (`pending` → `ready` / `failed`) with a chunk-level progress bar
-- Per-source favicon (Google `s2/favicons` for plain URLs, YouTube glyph for videos)
+Download a package from the [releases](https://github.com/JamesClarke7283/LibreNotebook/releases):
 
-**Chat with your sources**
-- NDJSON streaming chat with inline `[N]` citation badges
-- Hover a citation → quick chunk preview
-- Click a citation → drawer with the **full source** and the cited chunk highlighted in context
-- Auto-generated **summary** + 3 clickable **suggested questions** every time you open a notebook
-- Vision-aware context: when the LLM has vision (auto-detected for Ollama via `/api/show`, manual toggle for OpenAI), images extracted from the cited PDFs / webpages ride along on the chat request
+| System                | Package                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Debian, Ubuntu, Mint  | `librenotebook_<version>_<arch>.deb`                                                                                                     |
+| Fedora, openSUSE      | `librenotebook-<version>-1.<arch>.rpm`                                                                                                   |
+| Any Linux             | `LibreNotebook-<version>-<arch>.AppImage`                                                                                                |
+| macOS (Apple Silicon) | `LibreNotebook-<version>-macos-arm64.dmg`. Not notarised: right-click and Open the first time, or `xattr -d com.apple.quarantine <app>`. |
+| Windows               | `LibreNotebook-Setup-<version>-x86_64.exe`                                                                                               |
 
-**Studio (right pane)**
-- **Mermaid Infographic** generator with a *Customise infographic* modal: language, orientation, visual style carousel, level of detail, free-form prompt
-- ≥3 refinement iterations — each pass renders the diagram, screenshots the SVG to PNG, posts it back to a vision-capable LLM for critique, and emits an improved Mermaid block
-- Studio item cards show in-flight generations as *"Generating infographic… based on N sources · iter 2/3"* and flip to a clickable card with a derived title once finished
-- The final diagram lands as an assistant chat message with a fenced ` ```mermaid ` block that `MermaidView` renders inline
+Or run it [in Docker](#docker).
 
-**Settings / providers**
-- **OpenAI-compatible** (works with OpenAI proper, Together, Groq, vLLM, OpenRouter, …) and **Ollama** side-by-side
-- **Test connection** lists every model the server exposes
-- Searchable **Model dropdown** (filter as you type, accept any unknown value)
-- **Auto-detect vision** for Ollama (probes `/api/show`'s `capabilities`); manual toggle for OpenAI
-- Ollama **Auto context window** — at request time looks up the model's `model_info.<family>.context_length` and passes it as `numCtx`; or set a custom number
-- **Re-embed** button (orange, with confirm) wipes the vector DB and re-embeds every source against the current embedding model
-- **`.env` overrides** — operators can pre-pin providers via `LLM_*` / `EMBEDDING_*` env vars; the form renders read-only when locked
+For YouTube videos you also need [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) (`apt install yt-dlp`, `brew install yt-dlp`, `pip install yt-dlp`). YouTube changes often, so if videos stop working, update it first.
 
-**Multi-user (server mode)**
-- Optional **email + password sign-in** via [Better Auth](https://better-auth.com/), enabled by `MULTI_USER=1`
-- **SMTP** for password-reset / email verification (any SMTP server — OAuth providers can be added via Better Auth plugins)
-- **Per-user data** — every notebook, source, vector, and chat lives under `<dataDir>/users/<userId>/`
-
-**Persistence**
-- Filesystem JSON under `.data/` (settings, notebooks, sources, messages, studio items, jobs)
-- Per-notebook vector store as a JSON file using LangChain's `MemoryVectorStore` (drop-in for `@lancedb/lancedb` later — the abstraction in `src/lib/vectorstore.ts` is a single file)
-- Logs at `.data/librenotebook.log` (rotating, 5 MB) plus colourised console — see *Logging* below
-
-**Tech stack**
-- [Deno](https://deno.com/) 2.x runtime · [Fresh](https://fresh.deno.dev/) (Vite-based) · Preact + signals · [LangChain.js](https://js.langchain.com/) · [Mermaid](https://mermaid.js.org/) · [Mozilla Readability](https://github.com/mozilla/readability) · [pdfjs-dist](https://github.com/mozilla/pdf.js) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [Neutralinojs](https://neutralino.js.org/) for the desktop window
-
----
-
-## Quick start (development)
+The first start asks for two models: one that answers and an embedding model that searches your sources. With Ollama, for example:
 
 ```bash
-# 1. Clone
-git clone https://github.com/impulse/LibreNotebook
-cd LibreNotebook
-
-# 2. Run the Fresh dev server
-deno task dev
-#    → http://localhost:5173
-
-# (optional) Run inside a Neutralino desktop window
-deno task neu
+ollama pull llama3.1
+ollama pull nomic-embed-text
 ```
 
-The first time you visit `/` you'll be sent to `/onboarding`. Configure your LLM and embedding providers, click *Test connection*, then *Save and continue*.
+## Server mode
 
-### Required dependencies (for full functionality)
-- **`yt-dlp`** — required to ingest YouTube transcripts. Install with one of:
-  ```
-  pip install --user yt-dlp     # ~/.local/bin/yt-dlp
-  pacman -S yt-dlp              # Arch
-  apt install yt-dlp            # Debian / Ubuntu
-  brew install yt-dlp           # macOS
-  ```
-  If the binary lives somewhere unusual, point `$YT_DLP_PATH` at it. The server also auto-probes `~/.local/bin`, `~/bin`, and `/usr/local/bin`.
-- **Packaging deps** — only needed when running `deno task build:deb` / `build:rpm`:
-  ```
-  # Arch
-  pacman -S dpkg rpm-tools librsvg
-  # Debian / Ubuntu
-  apt install dpkg-dev rpm librsvg2-bin
-  # Fedora / RHEL
-  dnf install dpkg rpm-build librsvg2-tools
-  # macOS
-  brew install dpkg rpm librsvg
-  ```
+In server mode other devices can use your LibreNotebook in their browser. There are two ways to turn it on:
 
-### Optional dependencies
-- **A Chromium-class browser for tests** — Puppeteer downloads its own by default. If you'd rather use a system Chrome, set `CHROME_PATH=/usr/bin/google-chrome` (or `/usr/bin/chromium`).
+- **In the app:** Settings, Server, tick _Server mode_. Works in the desktop window too, for as long as it's open.
+- **When starting it:** `librenotebook server`, or `SERVER_MODE=1` in the environment. In [Docker](#docker) it's always on.
 
----
+The first account created is the **admin**. After that nobody gets in by themselves: whoever signs up has to wait until an admin accepts them, or needs an invite link. Settings, Server changes that to _invites only_ or _anyone_. Everyone has their own notebooks, and uses the models and speech server the admin set up unless they enter their own.
 
-## Run modes
+If you had notebooks before turning on accounts, they belong to the admin.
 
-After a release build (see *Building*), the `librenotebook` launcher accepts:
+### Install it as an app
 
-```bash
-librenotebook                     # ← default: window mode (desktop)
-librenotebook window [--port N]   # boots the server, then the desktop window pointing at it
-librenotebook server [--port N]   # headless server only — open the printed URL in any browser
+Server mode is a web app that can be installed (a PWA). Open it in the browser of the other device and choose _Install_ or _Add to Home Screen_. Browsers only allow that over **https** or on the same computer, so for phones put a reverse proxy with a certificate in front and tell LibreNotebook its address with `PUBLIC_URL` or in Settings. With [Caddy](https://caddyserver.com/) that is:
+
 ```
-
-When you install the `.deb` / `.rpm` / AppImage, the **default action is windowed** — the Neutralino native binary opens a desktop window pointing at a server it just started in the background. Use `server` mode when you want to expose the API to a real browser (or another device on the LAN with `HOST=0.0.0.0`).
-
-> **Window mode is always single-user** — even if your `.env` sets
-> `MULTI_USER=1`. The launcher exports `MULTI_USER=0` before starting
-> the server in window mode, so the desktop app always behaves as a
-> personal app for the logged-in OS user. Multi-user / sign-in is a
-> server-mode-only concept.
-
-Both honour:
-- `PORT` — listening port (default `5173`)
-- `HOST` — bind address (default `127.0.0.1`; `0.0.0.0` for LAN / Docker)
-- `YT_DLP_PATH` — absolute path to a `yt-dlp` binary if it isn't on `PATH`
-- `LIBRENOTEBOOK_DATA_DIR` — override the user-data dir (default: per-OS platformdir)
-- `LOG_LEVEL` — one of `DEBUG`, `INFO` (default), `WARN`, `ERROR`
-- `LOG_FILE=0` — disable the `librenotebook.log` file handler
-
-See [`.env.example`](.env.example) for every variable LibreNotebook reads.
-
----
-
-## User-data directory
-
-LibreNotebook stores notebooks, sources, vectors, and chat history in a
-per-OS directory:
-
-| OS      | Default                                            |
-|---------|----------------------------------------------------|
-| Linux   | `$XDG_DATA_HOME/librenotebook` (or `~/.local/share/librenotebook`) |
-| macOS   | `~/Library/Application Support/librenotebook`      |
-| Windows | `%APPDATA%\librenotebook`                          |
-
-The first time a newer build runs, any legacy `./.data/` next to the
-project source is migrated to the new location automatically
-(idempotent, never overwrites). Override with `LIBRENOTEBOOK_DATA_DIR`.
-
----
-
-## Multi-user mode (server only)
-
-Set `MULTI_USER=1` in `.env` and the server-mode build requires
-sign-in. Each user has their own notebooks, sources, and chat history —
-data is scoped to a per-user subdirectory under the data root.
-
-> **Window mode ignores `MULTI_USER`.** The desktop launcher exports
-> `MULTI_USER=0` before starting the server, so the desktop app is
-> always a single-user personal app — there's no useful "sign in" gate
-> when one OS user is the only person who can reach the running
-> binary.
-
-Auth runs on **[Better Auth](https://better-auth.com/)** with email +
-password. The handler is mounted at `/api/auth/*`. There are
-`/signin` and `/signup` pages with simple forms.
-
-Required `.env`:
-
-```env
-MULTI_USER=1
-BETTER_AUTH_SECRET=<openssl rand -hex 32>
-BETTER_AUTH_URL=http://localhost:5173
-
-# SMTP (for password-reset / email-verification messages). Optional —
-# without it, sign-up still works but password reset is disabled.
-SMTP_HOST=mail.example.com
-SMTP_PORT=587
-SMTP_USER=postmaster@example.com
-SMTP_PASS=...
-SMTP_FROM="LibreNotebook <no-reply@example.com>"
+notes.example.com {
+  reverse_proxy localhost:5173
+}
 ```
-
-Window mode (the desktop binary) ignores `MULTI_USER` — it's a
-single-user desktop app.
-
----
-
-## Operator-pinned providers (`.env`)
-
-Operators shipping a preconfigured deployment can pre-fill the LLM and
-embedding providers via `.env`. When `LLM_BASE_URL` + `LLM_MODEL` (and
-the embedding equivalents) are set, the corresponding fields render
-read-only on the onboarding form with a `Set via .env` pill — end users
-can't edit them or leak the API key.
-
-```env
-LLM_PROVIDER=openai            # "openai" or "ollama"
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=sk-...
-LLM_MODEL=gpt-4o-mini
-LLM_HAS_VISION=true            # OpenAI only; Ollama auto-detects
-LLM_NUM_CTX=auto               # auto | <int> (Ollama only)
-
-EMBEDDING_PROVIDER=openai
-EMBEDDING_BASE_URL=https://api.openai.com/v1
-EMBEDDING_API_KEY=sk-...
-EMBEDDING_MODEL=text-embedding-3-small
-```
-
----
 
 ## Docker
 
-The repo ships a `Dockerfile` (multi-stage, Deno + Vite) and a
-`docker-compose.yml` that wires up persistence, env injection, and a
-healthcheck.
-
 ```bash
-cp .env.example .env
-# Edit .env — at minimum set MULTI_USER=1, BETTER_AUTH_SECRET, SMTP_*
 docker compose up -d
-# → http://localhost:5173
 ```
 
-`docker compose` mounts a named volume at `/data` so notebooks, vectors,
-and the auth DB survive `down` / restarts. Add a host bind mount
-instead (`./data:/data`) if you'd rather see them on disk.
+Then open <http://localhost:5173> and create the admin account. Notebooks, accounts and settings are in the `data` volume. Settings from [`.env.example`](.env.example) can go in a `.env` file next to `docker-compose.yml`; none are required, but set `PUBLIC_URL` if people reach it under another address, so links in mails are right.
 
-To run a one-shot container directly:
+Without Compose:
 
 ```bash
 docker build -t librenotebook .
-docker run --rm -p 5173:5173 \
-  -e MULTI_USER=1 \
-  -e BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-  -e BETTER_AUTH_URL=http://localhost:5173 \
-  -v librenotebook-data:/data \
-  librenotebook
+docker run -d -p 5173:5173 -v librenotebook:/data librenotebook
 ```
 
-The image bundles `yt-dlp` so YouTube ingest works inside the
-container without any extra setup.
+If Ollama runs on the same computer, its address from inside the container is `http://host.docker.internal:11434`, and Ollama has to listen on more than localhost (`OLLAMA_HOST=0.0.0.0`). The Compose file sets that name up; with `docker run` on Linux add `--add-host host.docker.internal:host-gateway`.
 
----
+## Speech
 
-## Building
+Without any setup the browser reads the Studio's audio and video aloud with its own voices. For better voices, and recordings to download, set up a speech server in Settings, Speech:
 
-Both packages bundle a self-contained `librenotebook-server` (Deno-compiled from the Vite-built `_fresh/server.js`) plus the Linux Neutralino native binary, dispatched by the launcher above.
+- **Anything OpenAI-compatible.** Give its address, a key if it needs one, a model and two voices. [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) is an easy one to run yourself and is filled in as the example:
 
-### `.deb`
+  ```bash
+  docker run -d -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
+  ```
+
+- **ElevenLabs.** Give your API key and pick two of your voices.
+
+_Look up models and voices_ asks the server what it has, and _Play a sample_ lets you hear it before saving.
+
+## Settings from the environment
+
+[`.env.example`](.env.example) lists every variable. What's set there wins over the app and is locked in Settings, and API keys set there are never sent to a browser. That's how to run LibreNotebook for others with models you pay for.
+
+Command line:
+
+```
+librenotebook [window]   open the desktop window
+librenotebook server     run without a window, for other devices too
+                         (SERVER_MODE=0 keeps it on this computer)
+  --port N
+  --version
+  --help
+```
+
+On Windows `librenotebook server` runs but prints nothing, because it's a program without a console.
+
+## Where your data is
+
+| System  | Folder                                                             |
+| ------- | ------------------------------------------------------------------ |
+| Linux   | `$XDG_DATA_HOME/librenotebook` (or `~/.local/share/librenotebook`) |
+| macOS   | `~/Library/Application Support/librenotebook`                      |
+| Windows | `%APPDATA%\librenotebook`                                          |
+
+`LIBRENOTEBOOK_DATA_DIR` changes that. Notebooks are plain JSON files, so a copy of the folder is a backup. The log, `librenotebook.log`, is there too.
+
+## Development
+
+You need [Bun](https://bun.sh/) 1.5 or newer.
 
 ```bash
-deno task build:deb
-# → dist/librenotebook_<version>_<arch>.deb
+git clone https://github.com/JamesClarke7283/LibreNotebook
+cd LibreNotebook
+bun install
+bun run dev        # http://localhost:5173, reloads as you edit
+bun run neu        # the same in the desktop window
 ```
 
-Requires `dpkg-deb` (any Debian / Ubuntu derivative ships it; Arch users `pacman -S dpkg`) and `rsvg-convert` (`apt install librsvg2-bin` / `pacman -S librsvg`). Install with `sudo dpkg -i dist/librenotebook_*.deb`. Reverse-deps the package declares: `ca-certificates`, `libgtk-3-0`, `libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37`. `Recommends: yt-dlp` so apt nudges users to install it.
-
-### `.rpm`
+Without the development server:
 
 ```bash
-deno task build:rpm
-# → dist/librenotebook-<version>-1.<arch>.rpm
+bun run build      # the web app, into build/client
+bun start          # this computer only, or as set in Settings
+bun run server     # server mode
 ```
 
-Requires `rpmbuild` (`dnf install rpm-build` on Fedora/RHEL, `pacman -S rpm-tools` on Arch, `zypper install rpm-build` on openSUSE) plus the same `rsvg-convert`. Install with `sudo dnf install dist/librenotebook-*.rpm` (or `sudo rpm -ivh ...`). Declared deps mirror the `.deb`: `gtk3`, `(webkit2gtk4.1 or webkit2gtk4.0)`, with `Recommends: yt-dlp`.
-
-### AppImage
+Checks:
 
 ```bash
-deno task build:appimage
-# → dist/LibreNotebook-<version>-x86_64.AppImage
+bun run check      # format, lint, types
+bun run test       # everything below
+bun run test:unit
+bun run test:integration   # a real server and a stand-in for the models
+bun run test:e2e           # the same in a real browser
 ```
 
-Downloads `appimagetool` to `dist/appimagetool` on first run. On systems without FUSE 2 the script auto-passes `--appimage-extract-and-run`. Make the output executable and run:
+The end-to-end tests use the Chrome or Chromium that's installed; `CHROME_PATH` points to another one.
 
-```bash
-chmod +x dist/LibreNotebook-*.AppImage
-./dist/LibreNotebook-*-x86_64.AppImage window     # desktop
-./dist/LibreNotebook-*-x86_64.AppImage server     # headless
-```
+Packages end up in `dist/`:
 
-### AppDir only (no packaging)
+| Command                  | Needs                                         |
+| ------------------------ | --------------------------------------------- |
+| `bun run build:deb`      | `dpkg-deb`                                    |
+| `bun run build:rpm`      | `rpmbuild`                                    |
+| `bun run build:appimage` | nothing; downloads `appimagetool`             |
+| `bun run build:macos`    | a Mac                                         |
+| `bun run build:windows`  | `makensis` (NSIS), on Windows or Linux        |
+| `bun run compile`        | nothing; only the programs, without a package |
 
-```bash
-deno task compile
-# → dist/AppDir/usr/bin/{librenotebook, librenotebook-server, librenotebook-window}
-```
-
-Useful for poking at the unpackaged layout. Run `dist/AppDir/AppRun server` or `…/AppRun window` to exercise it directly.
-
----
-
-## Tests
-
-LibreNotebook ships three test layers under `tests/`:
-
-```bash
-# All layers
-deno task test
-
-# Just the unit layer (fastest — pure logic, no server, no browser)
-deno task test:unit
-
-# Integration tests against a live dev server
-deno task test:integration
-
-# Puppeteer end-to-end specs (headless Chromium)
-deno task test:e2e
-```
-
-**Unit (`tests/unit/`, ~33 cases, < 2 s)** — exercises the lib layer in isolation: `paths.ts` (platformdir resolution + legacy migration), `env-config.ts` (LLM/embedding/SMTP env presets, `MULTI_USER` parsing, lock state), `storage.ts` (notebook / source / message / studio-item CRUD against a temp dir), `infographic.ts` (`extractMermaid`, `deriveTitle`), `version.ts`, `settings-guard.ts`, `youtube.ts` (`isYouTubeUrl` + WebVTT parser).
-
-**Integration (`tests/integration/`)** — boots the dev server with `LIBRENOTEBOOK_DATA_DIR` pointed at a temp dir, then exercises the API surface end-to-end: `/api/notebooks` CRUD, `/api/settings` shape + lock state, `/api/test-connection` friendly-error mapping, `/api/notebooks/:id/sources` POST/GET/DELETE.
-
-**End-to-end (`tests/0[1-5]*.test.ts`)** — Puppeteer specs in headless Chromium covering the dashboard 3-dot menu, sort dropdown, onboarding form, chat NDJSON parsing, settings env-lock, and (when `MULTI_USER=1`) the sign-in / sign-up forms. Set `BASE_URL=http://localhost:5173` to reuse a running dev server. `CHROME_PATH=/usr/bin/chromium` lets you bypass Puppeteer's Chromium download.
-
----
-
-## Logging
-
-`src/lib/logger.ts` wraps Deno's [`@std/log`](https://jsr.io/@std/log) with two handlers:
-
-- Coloured console at `$LOG_LEVEL` (default `INFO`)
-- Rotating file at `.data/librenotebook.log` (5 MB × 3 backups) — disable with `LOG_FILE=0`
-
-Log lines look like:
-
-```
-14:22:37 INFO  [http        ] POST /api/notebooks/ab/sources 202 18ms
-14:22:37 INFO  [webpage     ] Readability extracted {"url":"https://…","chars":12345,"images":3}
-14:22:39 INFO  [rag         ] RAG retrieval {"notebookId":"ab","k":4,"sources":["src-1","src-2"]}
-```
-
----
+It's built with [Bun](https://bun.sh/), [Solid 2](https://www.solidjs.com/), [Tailwind CSS](https://tailwindcss.com/), [LangChain.js](https://js.langchain.com/), [Better Auth](https://better-auth.com/), [Mermaid](https://mermaid.js.org/), [PDF.js](https://mozilla.github.io/pdf.js/), [Readability](https://github.com/mozilla/readability) and [Neutralinojs](https://neutralino.js.org/). [AGENTS.md](AGENTS.md) explains where things are and how releases are made.
 
 ## License
 
-LibreNotebook is released under the **GNU Affero General Public License v3.0 or later** (AGPL-3.0-or-later). See [LICENSE.md](./LICENSE.md).
+GNU Affero General Public License, version 3 or later. See [LICENSE.md](LICENSE.md).

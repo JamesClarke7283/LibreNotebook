@@ -8,8 +8,8 @@
 
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { buildChatModel } from "./llm.ts";
-import { listSources } from "./storage.ts";
 import { getLogger } from "./logger.ts";
+import { listSources } from "./storage.ts";
 import type { AppSettings } from "./types.ts";
 
 const log = getLogger("infographic");
@@ -60,8 +60,7 @@ Constraints:
                                        detailed ⇒ up to ~20 nodes)
 - The user's free-form intent: "${p.description || "(none)"}"`;
 
-const REFINE_SYSTEM_TEXT =
-  `You are reviewing your own infographic. Critique it briefly against
+const REFINE_SYSTEM_TEXT = `You are reviewing your own infographic. Critique it briefly against
 the user's description, then output an IMPROVED Mermaid diagram.
 
 Output format (in this exact order, nothing else):
@@ -73,8 +72,7 @@ Output format (in this exact order, nothing else):
 
 Keep the same diagram orientation unless it's obviously wrong.`;
 
-const REFINE_SYSTEM_VISION =
-  `You are reviewing your own infographic. The image attached is the
+const REFINE_SYSTEM_VISION = `You are reviewing your own infographic. The image attached is the
 current rendering. Critique it briefly against the user's description,
 then output an IMPROVED Mermaid diagram.
 
@@ -120,9 +118,9 @@ function asString(content: unknown): string {
       .map((c) =>
         typeof c === "string"
           ? c
-          : (c && typeof c === "object" && "text" in c
+          : c && typeof c === "object" && "text" in c
             ? (c as { text: string }).text
-            : "")
+            : "",
       )
       .join("");
   }
@@ -291,7 +289,8 @@ export async function refineMermaid(
               content: [
                 {
                   type: "text",
-                  text: errorPreface +
+                  text:
+                    errorPreface +
                     `User's description: "${
                       params.description || "(none)"
                     }"\n` +
@@ -365,12 +364,12 @@ export function deriveTitle(
   if (mm) return mm[1].trim();
   // First node's label, e.g. `A[Some text]` or `A(("Some text"))`.
   const node = mermaid.match(
-    /[A-Za-z0-9_]+[\[\(\{]+\s*"?([^"\]\)\}]+?)"?\s*[\]\)\}]+/,
+    /[A-Za-z0-9_]+[[({]+\s*"?([^"\])}]+?)"?\s*[\])}]+/,
   );
   if (node) return node[1].trim();
   if (params.description.trim()) {
     const d = params.description.trim();
-    return d.length > 60 ? d.slice(0, 60).trimEnd() + "…" : d;
+    return d.length > 60 ? `${d.slice(0, 60).trimEnd()}…` : d;
   }
   return "Infographic";
 }

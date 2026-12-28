@@ -1,153 +1,104 @@
-// Unit tests for src/lib/env-config.ts: env presets and lock state.
+import { describe, expect, test } from "bun:test";
+import {
+  envEmbeddingConfig,
+  envLlmConfig,
+  envLockState,
+  envSmtpConfig,
+  envSpeechConfig,
+} from "../../src/lib/env-config.ts";
+import { cleanEnvironment } from "../env.ts";
 
-import { assertEquals, assert } from "jsr:@std/assert@^1";
+cleanEnvironment();
+const set = (env: Record<string, string>) => Object.assign(process.env, env);
 
-const KEYS = [
-  "LLM_PROVIDER", "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL",
-  "LLM_HAS_VISION", "LLM_NUM_CTX",
-  "EMBEDDING_PROVIDER", "EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL",
-  "MULTI_USER",
-  "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM",
-];
+describe("models", () => {
+  test("nothing without an address and a model", () => {
+    expect(envLlmConfig()).toBeNull();
+    expect(envEmbeddingConfig()).toBeNull();
+    set({ LLM_BASE_URL: "http://x", EMBEDDING_MODEL: "m" });
+    expect(envLlmConfig()).toBeNull();
+    expect(envEmbeddingConfig()).toBeNull();
+  });
 
-function snapshot(): Record<string, string | undefined> {
-  const out: Record<string, string | undefined> = {};
-  for (const k of KEYS) out[k] = Deno.env.get(k);
-  return out;
-}
-function restore(s: Record<string, string | undefined>) {
-  for (const [k, v] of Object.entries(s)) {
-    if (v === undefined) Deno.env.delete(k);
-    else Deno.env.set(k, v);
-  }
-}
-function clearAll() {
-  for (const k of KEYS) Deno.env.delete(k);
-}
-async function freshImport() {
-  const url = new URL("../../src/lib/env-config.ts", import.meta.url).href +
-    `?t=${Date.now()}-${Math.random()}`;
-  return await import(url);
-}
+  test("a full OpenAI preset", () => {
+    set({
+      LLM_PROVIDER: "openai",
+      LLM_BASE_URL: "https://api.openai.com/v1",
+      LLM_API_KEY: "sk-test",
+      LLM_MODEL: "some-model",
+      LLM_HAS_VISION: "true",
+    });
+    expect(envLlmConfig()).toEqual({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "sk-test",
+      model: "some-model",
+      hasVision: true,
+      numCtx: undefined,
+    });
+  });
 
-Deno.test("envLlmConfig returns null when LLM_BASE_URL/MODEL not set", async () => {
-  const snap = snapshot();
-  clearAll();
-  try {
-    const { envLlmConfig } = await freshImport();
-    assertEquals(envLlmConfig(), null);
-  } finally {
-    restore(snap);
-  }
+  test.each([
+    ["auto", "auto"],
+    ["8192", 8192],
+    ["not-a-number", undefined],
+  ] as const)("LLM_NUM_CTX=%s", (value, expected) => {
+    set({ LLM_BASE_URL: "http://x", LLM_MODEL: "m", LLM_NUM_CTX: value });
+    expect(envLlmConfig()?.numCtx).toBe(expected);
+  });
+
+  test("each half locks on its own", () => {
+    set({ LLM_BASE_URL: "https://x", LLM_MODEL: "m" });
+    expect(envLockState()).toEqual({ llm: true, embedding: false });
+  });
 });
 
-Deno.test("envLlmConfig parses a full OpenAI preset", async () => {
-  const snap = snapshot();
-  clearAll();
-  Deno.env.set("LLM_PROVIDER", "openai");
-  Deno.env.set("LLM_BASE_URL", "https://api.openai.com/v1");
-  Deno.env.set("LLM_API_KEY", "sk-test");
-  Deno.env.set("LLM_MODEL", "gpt-4o-mini");
-  Deno.env.set("LLM_HAS_VISION", "true");
-  try {
-    const { envLlmConfig } = await freshImport();
-    const cfg = envLlmConfig()!;
-    assertEquals(cfg.provider, "openai");
-    assertEquals(cfg.baseUrl, "https://api.openai.com/v1");
-    assertEquals(cfg.apiKey, "sk-test");
-    assertEquals(cfg.model, "gpt-4o-mini");
-    assertEquals(cfg.hasVision, true);
-  } finally {
-    restore(snap);
-  }
+describe("speech", () => {
+  test("anything OpenAI-compatible needs an address and a model", () => {
+    expect(envSpeechConfig()).toBeNull();
+    set({ SPEECH_BASE_URL: "http://tts:8880/v1/" });
+    expect(envSpeechConfig()).toBeNull();
+    set({ SPEECH_MODEL: "kokoro" });
+    expect(envSpeechConfig()).toMatchObject({
+      service: "openai",
+      baseUrl: "http://tts:8880/v1",
+      apiKey: undefined,
+      model: "kokoro",
+    });
+  });
+
+  test("one voice reads both parts", () => {
+    set({ SPEECH_BASE_URL: "http://x", SPEECH_MODEL: "m" });
+    set({ SPEECH_VOICES: "anna" });
+    expect(envSpeechConfig()?.voices).toEqual(["anna", "anna"]);
+    set({ SPEECH_VOICES: "anna, ben" });
+    expect(envSpeechConfig()?.voices).toEqual(["anna", "ben"]);
+  });
+
+  test("ElevenLabs needs a key and a voice, nothing else", () => {
+    set({ SPEECH_SERVICE: "elevenlabs", SPEECH_API_KEY: "k" });
+    expect(envSpeechConfig()).toBeNull();
+    set({ SPEECH_VOICES: "v1" });
+    expect(envSpeechConfig()).toMatchObject({
+      service: "elevenlabs",
+      baseUrl: "https://api.elevenlabs.io",
+      voices: ["v1", "v1"],
+    });
+  });
 });
 
-Deno.test("envLlmConfig parses Ollama with numCtx auto / int", async () => {
-  const snap = snapshot();
-  clearAll();
-  Deno.env.set("LLM_PROVIDER", "ollama");
-  Deno.env.set("LLM_BASE_URL", "http://localhost:11434");
-  Deno.env.set("LLM_MODEL", "llama3.1");
-  Deno.env.set("LLM_NUM_CTX", "auto");
-  try {
-    let { envLlmConfig } = await freshImport();
-    assertEquals(envLlmConfig()!.numCtx, "auto");
-
-    Deno.env.set("LLM_NUM_CTX", "8192");
-    ({ envLlmConfig } = await freshImport());
-    assertEquals(envLlmConfig()!.numCtx, 8192);
-
-    Deno.env.set("LLM_NUM_CTX", "not-a-number");
-    ({ envLlmConfig } = await freshImport());
-    assertEquals(envLlmConfig()!.numCtx, undefined);
-  } finally {
-    restore(snap);
-  }
-});
-
-Deno.test("envEmbeddingConfig returns null without BASE_URL+MODEL", async () => {
-  const snap = snapshot();
-  clearAll();
-  try {
-    const { envEmbeddingConfig } = await freshImport();
-    assertEquals(envEmbeddingConfig(), null);
-  } finally {
-    restore(snap);
-  }
-});
-
-Deno.test("envLockState reflects which providers are pinned", async () => {
-  const snap = snapshot();
-  clearAll();
-  Deno.env.set("LLM_BASE_URL", "https://x");
-  Deno.env.set("LLM_MODEL", "m");
-  try {
-    const { envLockState } = await freshImport();
-    const locks = envLockState();
-    assertEquals(locks.llm, true);
-    assertEquals(locks.embedding, false);
-  } finally {
-    restore(snap);
-  }
-});
-
-Deno.test("multiUserEnabled is truthy/falsy as expected", async () => {
-  const snap = snapshot();
-  clearAll();
-  try {
-    let { multiUserEnabled } = await freshImport();
-    assertEquals(multiUserEnabled(), false);
-
-    for (const v of ["1", "true", "yes", "TRUE", "Yes"]) {
-      Deno.env.set("MULTI_USER", v);
-      ({ multiUserEnabled } = await freshImport());
-      assertEquals(multiUserEnabled(), true, `expected true for "${v}"`);
-    }
-    for (const v of ["0", "false", "no", ""]) {
-      Deno.env.set("MULTI_USER", v);
-      ({ multiUserEnabled } = await freshImport());
-      assertEquals(multiUserEnabled(), false, `expected false for "${v}"`);
-    }
-  } finally {
-    restore(snap);
-  }
-});
-
-Deno.test("envSmtpConfig requires at minimum SMTP_HOST", async () => {
-  const snap = snapshot();
-  clearAll();
-  try {
-    let { envSmtpConfig } = await freshImport();
-    assertEquals(envSmtpConfig(), null);
-
-    Deno.env.set("SMTP_HOST", "smtp.example.com");
-    Deno.env.set("SMTP_USER", "x@example.com");
-    ({ envSmtpConfig } = await freshImport());
-    const s = envSmtpConfig()!;
-    assertEquals(s.host, "smtp.example.com");
-    assertEquals(s.port, 587, "default port should be 587");
-    assert(s.from.includes("x@example.com") || s.from.includes("smtp.example.com"));
-  } finally {
-    restore(snap);
-  }
+test("mail needs a host; the rest has defaults", () => {
+  expect(envSmtpConfig()).toBeNull();
+  set({ SMTP_HOST: "smtp.example.com" });
+  expect(envSmtpConfig()).toMatchObject({
+    host: "smtp.example.com",
+    port: 587,
+    secure: false,
+    from: "LibreNotebook <no-reply@smtp.example.com>",
+  });
+  set({ SMTP_USER: "x@example.com", SMTP_PORT: "465" });
+  expect(envSmtpConfig()).toMatchObject({
+    secure: true,
+    from: "x@example.com",
+  });
 });

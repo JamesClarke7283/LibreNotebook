@@ -14,20 +14,13 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { SourceImage } from "./types.ts";
+import { Readability } from "@mozilla/readability";
+import { parseHTML } from "linkedom";
 import { getLogger } from "./logger.ts";
+import { guardedFetch } from "./net-guard.ts";
+import type { SourceImage } from "./types.ts";
 
 const log = getLogger("webpage");
-
-// Bring in @mozilla/readability and linkedom dynamically — both pull in
-// browser-shaped APIs that we don't want in Vite's SSR module graph at
-// transform time.
-// deno-lint-ignore no-explicit-any
-const readabilityMod: any = await import("@mozilla/readability");
-const Readability = readabilityMod.Readability ?? readabilityMod.default;
-// deno-lint-ignore no-explicit-any
-const linkedomMod: any = await import("linkedom");
-const parseHTML = linkedomMod.parseHTML ?? linkedomMod.default?.parseHTML;
 
 const MAX_IMAGES = 10;
 const MAX_IMAGE_BYTES = 4_000_000; // 4 MB per image
@@ -71,18 +64,19 @@ export function parseReadable(
   // fallback (Readability sometimes returns null on JS-heavy pages
   // with valid <article>/<main>/<body> content the user *did* see).
   const fallbackText = (() => {
-    const main = document.querySelector("article") ??
+    const main =
+      document.querySelector("article") ??
       document.querySelector("main") ??
       document.body ??
       document.documentElement;
     return ((main?.textContent ?? "") as string).replace(/\s+/g, " ").trim();
   })();
 
-  if (!article || !article.content) {
+  if (!article?.content) {
     if (fallbackText.length >= MIN_READABLE_CHARS) {
-      const titleEl = document.querySelector("title") as
-        | { textContent?: string }
-        | null;
+      const titleEl = document.querySelector("title") as {
+        textContent?: string;
+      } | null;
       return {
         title: (titleEl?.textContent ?? baseUrl).trim() || baseUrl,
         content: fallbackText,
@@ -104,7 +98,9 @@ export function parseReadable(
     let absolute = src;
     try {
       absolute = new URL(src, baseUrl).href;
-    } catch { /* keep relative */ }
+    } catch {
+      /* keep relative */
+    }
     imageRefs.push({
       src: absolute,
       alt: el.getAttribute("alt") ?? undefined,
@@ -115,7 +111,8 @@ export function parseReadable(
   // the article HTML when textContent is missing (older Readability
   // builds occasionally skipped it). Last resort: the page-wide
   // fallback we computed above.
-  const rawText = (article as { textContent?: string }).textContent ??
+  const rawText =
+    (article as { textContent?: string }).textContent ??
     (articleDoc.body as { textContent?: string } | null)?.textContent ??
     (articleDoc.documentElement as { textContent?: string } | null)
       ?.textContent ??
@@ -140,15 +137,16 @@ function imageFilename(idx: number, url: string, ct: string): string {
   const ext = ct.includes("png")
     ? "png"
     : ct.includes("jpeg") || ct.includes("jpg")
-    ? "jpg"
-    : ct.includes("webp")
-    ? "webp"
-    : ct.includes("gif")
-    ? "gif"
-    : ct.includes("svg")
-    ? "svg"
-    : (lower.match(/\.(png|jpe?g|webp|gif|svg)(?:\?|$)/)?.[1] ?? "png")
-      .replace("jpeg", "jpg");
+      ? "jpg"
+      : ct.includes("webp")
+        ? "webp"
+        : ct.includes("gif")
+          ? "gif"
+          : ct.includes("svg")
+            ? "svg"
+            : (
+                lower.match(/\.(png|jpe?g|webp|gif|svg)(?:\?|$)/)?.[1] ?? "png"
+              ).replace("jpeg", "jpg");
   return `img-${idx + 1}.${ext}`;
 }
 
@@ -158,8 +156,8 @@ async function downloadImage(
   if (!/^https?:/.test(imgUrl)) return null;
   let res: Response;
   try {
-    res = await fetch(imgUrl, {
-      headers: { "User-Agent": "LibreNotebook/0.1 (+webpage-extract)" },
+    res = await guardedFetch(imgUrl, {
+      headers: { "User-Agent": "LibreNotebook (+webpage-extract)" },
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
@@ -181,15 +179,14 @@ export async function extractWebpage(
   //    browser — many sites 403 the obvious-bot agents.
   log.info("fetching", { url });
   const t0 = Date.now();
-  const res = await fetch(url, {
+  const res = await guardedFetch(url, {
     headers: {
       "User-Agent":
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-        "Chrome/123.0.0.0 Safari/537.36 LibreNotebook/0.1",
+        "Chrome/123.0.0.0 Safari/537.36 LibreNotebook",
       Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-US,en;q=0.9",
     },
-    redirect: "follow",
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) {

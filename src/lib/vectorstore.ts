@@ -1,22 +1,22 @@
-// Per-notebook embedded vector store. The user requested LanceDB or
-// similar — LanceDB's npm package needs native bindings that don't
-// reliably load under Deno's npm compat layer, so we use LangChain's
-// MemoryVectorStore and persist it as JSON next to the project.
+// Per-notebook vector store: LangChain's MemoryVectorStore, persisted as
+// one JSON file per notebook. Notebooks hold thousands of chunks at most,
+// so a linear scan is fast enough and there is no native module to ship.
 //
 // The shape of this module is deliberately tiny so swapping in
 // @lancedb/lancedb later is a single-file change: callers only see
 // `getStore`, `addDocumentsBulk`, `similaritySearch`, and `dropStore`.
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 // In LangChain.js v1.x, MemoryVectorStore lives in @langchain/classic.
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
-import { Document } from "@langchain/core/documents";
+import type { Document } from "@langchain/core/documents";
 import type { Embeddings } from "@langchain/core/embeddings";
 import { dataDir } from "./paths.ts";
+import { serialised } from "./storage.ts";
 
-function vectorsDir(): string {
-  return join(dataDir(), "vectors");
+function storePath(notebookId: string): string {
+  return join(dataDir(), "vectors", `${notebookId}.json`);
 }
 
 interface SerialisedVector {
@@ -25,10 +25,8 @@ interface SerialisedVector {
   metadata: Record<string, unknown>;
 }
 
-async function loadSerialised(
-  notebookId: string,
-): Promise<SerialisedVector[]> {
-  const path = join(vectorsDir(), `${notebookId}.json`);
+async function loadSerialised(notebookId: string): Promise<SerialisedVector[]> {
+  const path = storePath(notebookId);
   try {
     const txt = await readFile(path, "utf8");
     return JSON.parse(txt) as SerialisedVector[];
@@ -42,9 +40,10 @@ async function persist(
   notebookId: string,
   vectors: SerialisedVector[],
 ): Promise<void> {
-  await mkdir(vectorsDir(), { recursive: true });
-  const path = join(vectorsDir(), `${notebookId}.json`);
-  await writeFile(path, JSON.stringify(vectors), "utf8");
+  const path = storePath(notebookId);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(`${path}.tmp`, JSON.stringify(vectors), "utf8");
+  await rename(`${path}.tmp`, path);
 }
 
 /** Build (and pre-load) a vector store for the given notebook. */
@@ -63,59 +62,64 @@ export async function getStore(
 }
 
 /**
- * Embed `docs` in batches and persist the resulting vectors. The store
- * is loaded from disk once at the start and persisted once at the end —
- * an earlier per-batch read+write cycle was O(n²) on the serialised
- * JSON size and stalled multi-megabyte stores. Batches run with bounded
- * concurrency (default 3 in flight) so the embedding API gets pipelined
- * instead of waiting on round-trip latency between every batch.
+ * Embed one source's `docs` in batches and add them to the notebook's
+ * store. Batches run with bounded concurrency (3 in flight) so the
+ * embedding API is pipelined instead of waiting on every round-trip.
  *
- * Crash-safety trade-off: a mid-ingest crash now loses the whole run
- * instead of keeping partial progress; ingest is idempotent so the
- * user just re-uploads.
+ * Embedding happens in a scratch store; the notebook's file is only read
+ * and rewritten at the end, under its lock. Two sources ingesting at once
+ * therefore both land. `stillWanted` is checked at that point so a source
+ * deleted halfway through doesn't leave its chunks behind.
  */
 export async function addDocumentsBulk(
   notebookId: string,
+  sourceId: string,
   embeddings: Embeddings,
   docs: Document[],
-  batchSize: number,
-  onBatch?: (batchIdx: number, totalBatches: number, batchMs: number) => void,
-  onProgress?: (done: number, total: number) => Promise<void> | void,
-  concurrency = 3,
+  opts: {
+    batchSize: number;
+    concurrency?: number;
+    onBatch?: (batch: number, totalBatches: number, ms: number) => void;
+    onProgress?: (done: number, total: number) => Promise<void> | void;
+    stillWanted?: () => Promise<boolean>;
+  },
 ): Promise<number> {
-  const store = await getStore(notebookId, embeddings);
+  const scratch = new MemoryVectorStore(embeddings);
+  const { batchSize } = opts;
   const totalBatches = Math.ceil(docs.length / batchSize);
   let done = 0;
   let nextBatch = 0;
-  if (onProgress) await onProgress(0, docs.length);
-
-  const total = docs.length;
-  const workerCount = Math.max(1, Math.min(concurrency, totalBatches));
 
   async function worker(): Promise<void> {
-    while (true) {
-      const myBatch = nextBatch++;
-      if (myBatch >= totalBatches) return;
-      const start = myBatch * batchSize;
-      const batch = docs.slice(start, start + batchSize);
+    while (nextBatch < totalBatches) {
+      const batchIdx = nextBatch++;
+      const batch = docs.slice(
+        batchIdx * batchSize,
+        (batchIdx + 1) * batchSize,
+      );
       const t0 = Date.now();
-      await store.addDocuments(batch);
+      await scratch.addDocuments(batch);
       done += batch.length;
-      onBatch?.(myBatch + 1, totalBatches, Date.now() - t0);
-      if (onProgress) await onProgress(done, total);
+      opts.onBatch?.(batchIdx + 1, totalBatches, Date.now() - t0);
+      await opts.onProgress?.(done, docs.length);
     }
   }
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const workers = Math.max(1, Math.min(opts.concurrency ?? 3, totalBatches));
+  await Promise.all(Array.from({ length: workers }, () => worker()));
 
-  await persist(
-    notebookId,
-    store.memoryVectors.map((v) => ({
-      content: v.content,
-      embedding: v.embedding,
-      metadata: v.metadata,
-    })),
-  );
-  return docs.length;
+  return await serialised(storePath(notebookId), async () => {
+    if (opts.stillWanted && !(await opts.stillWanted())) return 0;
+    const kept = withoutSource(await loadSerialised(notebookId), sourceId);
+    for (const v of scratch.memoryVectors) {
+      kept.push({
+        content: v.content,
+        embedding: v.embedding,
+        metadata: v.metadata,
+      });
+    }
+    await persist(notebookId, kept);
+    return docs.length;
+  });
 }
 
 /** Run a similarity search. */
@@ -132,29 +136,33 @@ export async function similaritySearch(
 
 /** Delete a notebook's vector store on disk. */
 export async function dropStore(notebookId: string): Promise<void> {
-  const path = join(vectorsDir(), `${notebookId}.json`);
-  try {
-    await rm(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
+  const path = storePath(notebookId);
+  await serialised(path, () => rm(path, { force: true }));
 }
 
-/**
- * Drop every chunk that was indexed from a particular source. We rewrite
- * the on-disk JSON without those vectors. (MemoryVectorStore exposes no
- * delete API, so we operate on the serialised form directly.)
- */
+/** Delete every vector store of the current user. */
+export async function dropAllStores(): Promise<void> {
+  await rm(join(dataDir(), "vectors"), { recursive: true, force: true });
+}
+
+function withoutSource(
+  vectors: SerialisedVector[],
+  sourceId: string,
+): SerialisedVector[] {
+  return vectors.filter(
+    (v) => (v.metadata as { sourceId?: string })?.sourceId !== sourceId,
+  );
+}
+
+/** Drop every chunk that was indexed from a particular source. */
 export async function removeSource(
   notebookId: string,
   sourceId: string,
 ): Promise<number> {
-  const saved = await loadSerialised(notebookId);
-  const kept = saved.filter((v) => {
-    const meta = v.metadata as { sourceId?: string };
-    return meta?.sourceId !== sourceId;
+  return await serialised(storePath(notebookId), async () => {
+    const saved = await loadSerialised(notebookId);
+    const kept = withoutSource(saved, sourceId);
+    if (kept.length < saved.length) await persist(notebookId, kept);
+    return saved.length - kept.length;
   });
-  if (kept.length === saved.length) return 0;
-  await persist(notebookId, kept);
-  return saved.length - kept.length;
 }

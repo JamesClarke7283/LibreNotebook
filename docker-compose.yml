@@ -1,39 +1,34 @@
-# LibreNotebook — server-mode + multi-user via docker compose.
+# LibreNotebook for more than one person or device.
 #
-#   cp .env.example .env       # then fill in SMTP / providers / auth
 #   docker compose up -d
-#   open http://localhost:5173
 #
-# Persists notebooks, vectors, and the auth DB into a named volume so
-# `docker compose down` doesn't lose your data.
+# Then open http://localhost:5173. The first account you create is the
+# admin; nobody else gets in without the admin's approval or an invite.
+#
+# Settings can go in a .env file next to this one (see .env.example).
+# Nothing in it is required.
 
 services:
   librenotebook:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: librenotebook:latest
-    container_name: librenotebook
+    build: .
+    image: librenotebook
     restart: unless-stopped
     ports:
-      - "5173:5173"
+      - "${PORT:-5173}:5173"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      # Operator overrides — anything here wins over .env. Useful for
-      # docker-only knobs like binding to all interfaces.
-      HOST: "0.0.0.0"
-      PORT: "5173"
-      LIBRENOTEBOOK_DATA_DIR: "/data"
+      # Inside the container these are fixed, whatever .env says.
+      HOST: 0.0.0.0
+      PORT: 5173
+      LIBRENOTEBOOK_DATA_DIR: /data
     volumes:
-      - librenotebook-data:/data
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - "wget -qO- --tries=1 --timeout=2 http://127.0.0.1:5173/onboarding > /dev/null || exit 1"
-      interval: 30s
-      timeout: 5s
-      retries: 3
+      - data:/data
+    # A model server on this computer: use http://host.docker.internal:11434
+    # as its address, not localhost.
+    extra_hosts:
+      - host.docker.internal:host-gateway
 
 volumes:
-  librenotebook-data:
+  data:

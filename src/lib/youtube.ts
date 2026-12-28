@@ -8,12 +8,22 @@
 // `brew install yt-dlp`, `apt install yt-dlp`, or similar. The error
 // thrown when the binary is missing tells the user exactly that.
 
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir, homedir } from "node:os";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getLogger } from "./logger.ts";
 
 const log = getLogger("youtube");
+
+/** yt-dlp retries on its own; past this it is stuck. */
+const YT_DLP_TIMEOUT_MS = 120_000;
 
 const YT_HOSTS = new Set([
   "youtube.com",
@@ -29,30 +39,31 @@ const YT_HOSTS = new Set([
  *   2. plain "yt-dlp" (whatever's on PATH at server-start time)
  *   3. ~/.local/bin/yt-dlp     (pip install --user)
  *   4. ~/bin/yt-dlp            (manual install)
- *   5. /usr/local/bin/yt-dlp   (homebrew, manual)
+ *   5. /usr/local/bin/yt-dlp   (homebrew on Intel, manual)
+ *   6. /opt/homebrew/bin/yt-dlp (homebrew; apps don't get it on PATH)
  * The first hit wins. Cached after first resolution.
  */
-let cachedYtDlpPath: string | null | undefined;
+let cachedYtDlpPath: string | undefined;
 async function resolveYtDlp(): Promise<string | null> {
   if (cachedYtDlpPath !== undefined) return cachedYtDlpPath;
   const candidates = [
-    Deno.env.get("YT_DLP_PATH") || "",
+    process.env.YT_DLP_PATH || "",
     "yt-dlp",
     join(homedir(), ".local/bin/yt-dlp"),
     join(homedir(), "bin/yt-dlp"),
     "/usr/local/bin/yt-dlp",
+    "/opt/homebrew/bin/yt-dlp",
   ].filter((p) => p.length > 0);
   for (const p of candidates) {
     if (p === "yt-dlp") {
       // PATH lookup — try a probe with --version.
       try {
-        const probe = new Deno.Command("yt-dlp", {
-          args: ["--version"],
-          stdout: "null",
-          stderr: "null",
+        const probe = Bun.spawn(["yt-dlp", "--version"], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
         });
-        const res = await probe.output();
-        if (res.success) {
+        if ((await probe.exited) === 0) {
           cachedYtDlpPath = "yt-dlp";
           return cachedYtDlpPath;
         }
@@ -71,13 +82,16 @@ async function resolveYtDlp(): Promise<string | null> {
       // not present, try next
     }
   }
-  cachedYtDlpPath = null;
+  // Not cached: installing yt-dlp shouldn't need a restart.
   return null;
 }
 
 export function isYouTubeUrl(url: string): boolean {
   try {
-    return YT_HOSTS.has(new URL(url).hostname);
+    return (
+      /^https?:$/.test(new URL(url).protocol) &&
+      YT_HOSTS.has(new URL(url).hostname)
+    );
   } catch {
     return false;
   }
@@ -116,22 +130,27 @@ async function ytDlp(args: string[]): Promise<{
   }
   log.debug("yt-dlp", { bin, args });
   try {
-    const res = await new Deno.Command(bin, {
-      args,
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
-    const out = {
-      ok: res.success,
-      stdout: new TextDecoder().decode(res.stdout),
-      stderr: new TextDecoder().decode(res.stderr),
-    };
+    const proc = Bun.spawn([bin, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: YT_DLP_TIMEOUT_MS,
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const out = { ok: code === 0, stdout, stderr };
     if (!out.ok) {
-      log.warn("yt-dlp non-zero exit", { args, stderr: out.stderr.slice(0, 200) });
+      log.warn("yt-dlp non-zero exit", {
+        args,
+        stderr: out.stderr.slice(0, 200),
+      });
     }
     return out;
   } catch (err) {
-    if (err instanceof Deno.errors.NotFound) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       // The cached path raced (e.g. the user uninstalled). Bust cache
       // for the next call.
       cachedYtDlpPath = undefined;
@@ -142,7 +161,7 @@ async function ytDlp(args: string[]): Promise<{
 }
 
 /** Convert a WebVTT subtitle file into a single block of plain text. */
-function parseVtt(vtt: string): string {
+export function parseVtt(vtt: string): string {
   const out: string[] = [];
   let lastLine = "";
   for (const raw of vtt.split(/\r?\n/)) {
@@ -172,6 +191,28 @@ function parseVtt(vtt: string): string {
   return out.join(" ").replace(/\s+/g, " ").trim();
 }
 
+type Tracks = Record<string, unknown>;
+
+/** The one track to fetch: English if there is any, written by a person if
+ *  there is a choice. YouTube also offers machine translations between all
+ *  its languages, and refuses anyone who asks for many of them. */
+export function pickTrack(
+  written: Tracks = {},
+  automatic: Tracks = {},
+): { lang: string; automatic: boolean } | null {
+  const english = (l: string) => /^en(-(US|GB|CA|AU|IE|NZ|IN))?$/.test(l);
+  // "live_chat" is what viewers typed, not what was said.
+  const own = Object.keys(written).filter((l) => l !== "live_chat");
+  const heard = Object.keys(automatic);
+  const spoken = heard.find((l) => l.endsWith("-orig"));
+  const lang = own.find(english);
+  if (lang) return { lang, automatic: false };
+  if (spoken?.startsWith("en")) return { lang: spoken, automatic: true };
+  if (own[0]) return { lang: own[0], automatic: false };
+  const best = spoken ?? heard.find(english);
+  return best ? { lang: best, automatic: true } : null;
+}
+
 export async function extractYouTubeTranscript(
   url: string,
 ): Promise<YouTubeTranscript> {
@@ -181,6 +222,7 @@ export async function extractYouTubeTranscript(
     "--skip-download",
     "--no-warnings",
     "--no-playlist",
+    "--",
     url,
   ]);
   if (!meta.ok) {
@@ -192,6 +234,8 @@ export async function extractYouTubeTranscript(
     duration_string?: string;
     channel?: string;
     description?: string;
+    subtitles?: Tracks;
+    automatic_captions?: Tracks;
   };
   try {
     info = JSON.parse(meta.stdout);
@@ -205,38 +249,34 @@ export async function extractYouTubeTranscript(
   const videoId = info.id ?? "";
   const title = info.title ?? `YouTube video (${videoId})`;
 
-  // 2. Pull subtitles into a temp dir. Prefer authored, fall back to
-  //    auto-generated.
+  const track = pickTrack(info.subtitles, info.automatic_captions);
+  if (!track) throw new Error("This video has no subtitles or captions.");
+
+  // 2. Fetch that track into a temp dir, without asking for the metadata
+  //    again.
   const tmp = await mkdtemp(join(tmpdir(), "ln-yt-"));
   try {
+    const infoFile = join(tmp, "info.json");
+    await writeFile(infoFile, meta.stdout);
     const sub = await ytDlp([
       "--skip-download",
-      "--write-subs",
-      "--write-auto-subs",
+      track.automatic ? "--write-auto-subs" : "--write-subs",
       "--sub-langs",
-      "en.*,en,en-US,en-GB",
+      track.lang,
       "--sub-format",
       "vtt",
-      "--no-playlist",
       "--no-warnings",
       "-o",
       `${tmp}/%(id)s.%(ext)s`,
-      url,
+      "--load-info-json",
+      infoFile,
     ]);
     if (!sub.ok) {
       throw new Error(`yt-dlp subtitles failed: ${sub.stderr.trim()}`);
     }
-    const files = (await readdir(tmp)).filter((f) => f.endsWith(".vtt"));
-    if (files.length === 0) {
-      throw new Error(
-        "This video has no subtitles or auto-captions in English.",
-      );
-    }
-    // Prefer manual subtitles if both exist (yt-dlp marks autogen with
-    // ".en-orig.vtt" or ".en.vtt" depending on version; sort puts the
-    // shorter / "manual" name first by default).
-    files.sort((a, b) => a.length - b.length);
-    const vtt = await readFile(join(tmp, files[0]), "utf8");
+    const file = (await readdir(tmp)).find((f) => f.endsWith(".vtt"));
+    if (!file) throw new Error("YouTube didn't give out the captions.");
+    const vtt = await readFile(join(tmp, file), "utf8");
     const transcript = parseVtt(vtt);
     if (!transcript) {
       throw new Error("Subtitle file was empty after parsing.");
