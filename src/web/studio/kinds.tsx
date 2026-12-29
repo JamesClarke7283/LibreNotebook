@@ -36,7 +36,8 @@ export const KINDS: Kind[] = [
     a: "an audio conversation",
     about: "Two people talk your sources through.",
     icon: AudioIcon,
-    lengths: LENGTHS,
+    // MINUTES in lib/conversation.ts.
+    lengths: ["Short, 5 minutes", "Medium, 25 minutes", "Long, 1 hour"],
   },
   {
     id: "video",

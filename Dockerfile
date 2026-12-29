@@ -17,7 +17,7 @@ RUN bun run build \
 
 FROM debian:trixie-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tini \
+ && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 1000 --create-home librenotebook \
  && install -d -o librenotebook /data

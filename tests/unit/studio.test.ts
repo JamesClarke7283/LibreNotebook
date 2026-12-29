@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   findJson,
   parseWritten,
+  sample,
   shareOut,
   systemPrompt,
 } from "../../src/lib/studio.ts";
@@ -106,4 +107,14 @@ test("the prompt carries the options", () => {
   expect(prompt).toContain("Write 30 flashcards");
   expect(prompt).toContain("Write everything in German.");
   expect(prompt).toContain("Concentrate on this: only the dates");
+});
+
+test("a long source is sampled from beginning to end", () => {
+  expect(sample("short", 100)).toBe("short");
+  const text = Array.from({ length: 5000 }, (_, n) => `word${n}`).join(" ");
+  const part = sample(text, 6000);
+  expect(part.length).toBeLessThan(6100);
+  expect(part).toStartWith("word0 ");
+  expect(part).toEndWith("word4999");
+  expect(part).toContain("word25");
 });

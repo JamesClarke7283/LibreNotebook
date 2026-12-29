@@ -259,6 +259,15 @@ describe("the Studio", () => {
     await v.press("Close");
   });
 
+  test.skipIf(!Bun.which("ffmpeg"))("a video downloads as MP4", async () => {
+    await make("Video", "Most of the day");
+    await v.see("Recorded by your speech server");
+    const made = v.page.waitForResponse((r) => r.url().endsWith("/video"));
+    await v.press("Download MP4");
+    expect((await made).status()).toBe(200);
+    await v.press("Close");
+  });
+
   test("each speech model comes with its own voices", async () => {
     models.catalog = {
       "maker/mock-tts-2": ["am_michael", "bf_emma"],

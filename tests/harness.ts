@@ -4,6 +4,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 const MAIN = join(import.meta.dir, "../src/server/main.ts");
 
@@ -187,6 +188,13 @@ const SAYS = {
       { speaker: 1, text: "Hunting takes short bursts of energy." },
     ],
   }),
+  plan: JSON.stringify({
+    title: "All about cats",
+    parts: [
+      { title: "Sleep", about: "How long and when." },
+      { title: "Hunting", about: "Dusk and dawn." },
+    ],
+  }),
   slides: JSON.stringify({
     title: "Cats at rest",
     slides: [
@@ -245,6 +253,7 @@ const SAYS = {
 
 /** What each kind of Studio prompt says and no other does. */
 const STUDIO_PROMPTS = [
+  [/^Plan a conversation/, "plan"],
   [/^Write the script of a conversation/, "audio"],
   [/^Write a (narrated presentation|slide deck)/, "slides"],
   [/^Draw up a mind map/, "mindmap"],
@@ -253,6 +262,33 @@ const STUDIO_PROMPTS = [
   [/^Put the facts/, "table"],
   [/in Markdown\. Start with a level 1 heading/, "report"],
 ] as const;
+
+/** A picture of one grey, as PNG. */
+export function png(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const chunk = (name: string, data: Uint8Array) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(name, 4, "latin1");
+    out.set(data, 8);
+    out.writeUInt32BE(
+      Bun.hash.crc32(out.subarray(4, 8 + data.length)),
+      8 + data.length,
+    );
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head[8] = 8; // bits, and greyscale
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from("89504e470d0a1a0a", "hex"),
+      chunk("IHDR", head),
+      chunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))),
+      chunk("IEND", new Uint8Array()),
+    ]),
+  );
+}
 
 /** A quarter of a second of a quiet tone, as WAV. */
 export function tone(seconds = 0.25): Uint8Array<ArrayBuffer> {

@@ -8,17 +8,11 @@
 // `brew install yt-dlp`, `apt install yt-dlp`, or similar. The error
 // thrown when the binary is missing tells the user exactly that.
 
-import {
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getLogger } from "./logger.ts";
+import { findTool, forgetTool } from "./tools.ts";
 
 const log = getLogger("youtube");
 
@@ -32,59 +26,6 @@ const YT_HOSTS = new Set([
   "youtu.be",
   "music.youtube.com",
 ]);
-
-/**
- * Resolve the yt-dlp binary. We try (in order):
- *   1. $YT_DLP_PATH (explicit override)
- *   2. plain "yt-dlp" (whatever's on PATH at server-start time)
- *   3. ~/.local/bin/yt-dlp     (pip install --user)
- *   4. ~/bin/yt-dlp            (manual install)
- *   5. /usr/local/bin/yt-dlp   (homebrew on Intel, manual)
- *   6. /opt/homebrew/bin/yt-dlp (homebrew; apps don't get it on PATH)
- * The first hit wins. Cached after first resolution.
- */
-let cachedYtDlpPath: string | undefined;
-async function resolveYtDlp(): Promise<string | null> {
-  if (cachedYtDlpPath !== undefined) return cachedYtDlpPath;
-  const candidates = [
-    process.env.YT_DLP_PATH || "",
-    "yt-dlp",
-    join(homedir(), ".local/bin/yt-dlp"),
-    join(homedir(), "bin/yt-dlp"),
-    "/usr/local/bin/yt-dlp",
-    "/opt/homebrew/bin/yt-dlp",
-  ].filter((p) => p.length > 0);
-  for (const p of candidates) {
-    if (p === "yt-dlp") {
-      // PATH lookup — try a probe with --version.
-      try {
-        const probe = Bun.spawn(["yt-dlp", "--version"], {
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        if ((await probe.exited) === 0) {
-          cachedYtDlpPath = "yt-dlp";
-          return cachedYtDlpPath;
-        }
-      } catch {
-        // fall through to absolute-path candidates
-      }
-      continue;
-    }
-    try {
-      const s = await stat(p);
-      if (s.isFile()) {
-        cachedYtDlpPath = p;
-        return cachedYtDlpPath;
-      }
-    } catch {
-      // not present, try next
-    }
-  }
-  // Not cached: installing yt-dlp shouldn't need a restart.
-  return null;
-}
 
 export function isYouTubeUrl(url: string): boolean {
   try {
@@ -119,7 +60,7 @@ async function ytDlp(args: string[]): Promise<{
   stdout: string;
   stderr: string;
 }> {
-  const bin = await resolveYtDlp();
+  const bin = await findTool("yt-dlp", process.env.YT_DLP_PATH);
   if (!bin) {
     throw new Error(
       "yt-dlp is not installed or not on PATH. " +
@@ -153,7 +94,7 @@ async function ytDlp(args: string[]): Promise<{
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       // The cached path raced (e.g. the user uninstalled). Bust cache
       // for the next call.
-      cachedYtDlpPath = undefined;
+      forgetTool("yt-dlp");
       throw new Error(`yt-dlp binary at ${bin} disappeared mid-run.`);
     }
     throw err;

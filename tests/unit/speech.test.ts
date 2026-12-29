@@ -3,6 +3,7 @@ import {
   audioType,
   joinAudio,
   mp3Frames,
+  soundSeconds,
   speak,
   toCatalog,
   toVoices,
@@ -170,4 +171,12 @@ test("Kokoro's voices are known, and named for people", () => {
   );
   expect(voiceName({ id: "x1", name: "Rachel" })).toBe("Rachel");
   expect(knownVoices("tts-1")).toEqual([]);
+});
+
+test("how long a sound is", () => {
+  expect(soundSeconds(tone(0.5), "wav")).toBe(0.5);
+  const frame = new Uint8Array(417);
+  frame.set([0xff, 0xfb, 0x90, 0]);
+  const second = new Uint8Array(Buffer.concat(Array(38).fill(frame)));
+  expect(soundSeconds(second, "mp3")).toBeCloseTo(0.99, 2);
 });

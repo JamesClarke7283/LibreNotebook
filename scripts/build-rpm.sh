@@ -23,6 +23,8 @@ Requires:       ca-certificates
 Requires:       gtk3
 Requires:       (webkit2gtk4.1 or webkit2gtk4.0 or libwebkit2gtk-4_1-0)
 Recommends:     yt-dlp
+# Fedora's own is called ffmpeg-free.
+Recommends:     /usr/bin/ffmpeg
 
 # The files are built already. In particular, stripping a compiled Bun
 # program cuts off the program.

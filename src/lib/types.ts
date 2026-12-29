@@ -138,7 +138,7 @@ export interface StudioItem {
   content?: StudioContent;
   /** Audio and video: set once every spoken part has been recorded by the
    *  speech server. Until then the browser reads them out. */
-  recording?: { parts: number; type: "mp3" | "wav" };
+  recording?: { parts: number; type: "mp3" | "wav"; seconds?: number };
   /** Why there is no recording although there is a speech server. */
   recordingError?: string;
   /** What's happening while it's being made, if there's more to say than

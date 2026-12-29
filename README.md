@@ -16,7 +16,7 @@ An open-source NotebookLM. Put PDFs, web pages, videos and notes in a notebook, 
 
 - **Sources.** PDFs, web pages, YouTube videos (their transcript) and pasted text. Pictures in PDFs and pages are kept for models that can look at them.
 - **Answers you can check.** Each source has its own highlighter colour. A citation opens the source with the quoted sentences marked. Ask again to get another answer next to the first.
-- **Studio.** Audio conversations, narrated video slides, slide decks, mind maps, reports, flashcards, quizzes, infographics and tables, each in the language and length you choose. Save them as files or into the notebook's note.
+- **Studio.** Audio conversations, narrated video slides, slide decks, mind maps, reports, flashcards, quizzes, infographics and tables, each in the language and length you choose. Audio is 5 minutes, 25 minutes or an hour, and a recorded video downloads as MP4. Save them as files or into the notebook's note.
 - **Speech.** Your browser reads audio and video aloud, or a speech server records them. See [Speech](#speech).
 - **Light and dark**, or whatever your device is set to.
 - **For yourself or for several people.** A desktop window, or [server mode](#server-mode) with accounts that you can install as an app on phones and other computers.
@@ -36,6 +36,8 @@ Download a package from the [releases](https://github.com/JamesClarke7283/LibreN
 Or run it [in Docker](#docker).
 
 For YouTube videos you also need [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) (`apt install yt-dlp`, `brew install yt-dlp`, `pip install yt-dlp`). YouTube changes often, so if videos stop working, update it first.
+
+To download the Studio's videos as MP4 you need [`ffmpeg`](https://ffmpeg.org/download.html) (`apt install ffmpeg`, `brew install ffmpeg`, `winget install ffmpeg`). The Docker image has both.
 
 The first start asks for two models: one that answers and an embedding model that searches your sources. With Ollama, for example:
 

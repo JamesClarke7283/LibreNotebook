@@ -13,6 +13,7 @@ import type {
 import {
   json,
   type MockModels,
+  png,
   startMockModels,
   startServer,
   type TestServer,
@@ -211,7 +212,7 @@ describe("speech server", () => {
   test("audio is recorded with both voices and downloads as one file", async () => {
     models.speeches.length = 0;
     const item = await make("audio");
-    expect(item.recording).toEqual({ parts: 3, type: "wav" });
+    expect(item.recording).toEqual({ parts: 3, type: "wav", seconds: 1 });
     expect(item.step).toBeUndefined();
     const heard = models.speeches.filter((s) => s.response_format === "wav");
     expect(heard.map((s) => s.voice)).toEqual([
@@ -231,9 +232,44 @@ describe("speech server", () => {
     expect(files.filter((f) => f.startsWith(item.id))).toEqual([]);
   });
 
-  test("video narration is recorded too", async () => {
-    expect((await make("video")).recording?.parts).toBe(2);
+  test("long audio is planned first, then written in parts", async () => {
+    const before = models.chats.length;
+    const item = await make("audio", { length: "long" });
+    expect(item).toMatchObject({ status: "ready", title: "All about cats" });
+    const asked = models.chats
+      .slice(before)
+      .map((c) => String(c.messages[0].content));
+    expect(asked[0]).toContain("It lasts 60 minutes and has exactly 12 parts");
+    expect(asked[1]).toContain("part 1 of 2");
+    expect(asked.at(-1)).toContain("part 2 of 2");
   });
+
+  test.skipIf(!Bun.which("ffmpeg"))(
+    "video narration is recorded too, and becomes an MP4",
+    async () => {
+      const item = await make("video");
+      expect(item.recording?.parts).toBe(2);
+      const send = (...pictures: Uint8Array<ArrayBuffer>[]) => {
+        const body = new FormData();
+        for (const p of pictures) body.append("slide", new Blob([p]), "s.png");
+        return studio(`/${item.id}/video`, { method: "POST", body });
+      };
+      const slide = png(1920, 1080);
+      const res = await send(slide, slide);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("video/mp4");
+      const mp4 = Buffer.from(await res.bytes()).toString("latin1");
+      expect(mp4.slice(4, 8)).toBe("ftyp");
+      expect(mp4).toContain("avc1"); // H.264
+      expect(mp4).toContain("mp4a"); // AAC
+
+      // ffmpeg would open whatever it's given.
+      const list = new TextEncoder().encode("#EXTM3U\nhttp://127.0.0.1/");
+      for (const wrong of [[slide], [slide, png(10, 10)], [slide, list]]) {
+        expect((await send(...wrong)).status).toBe(400);
+      }
+    },
+  );
 
   test("a speech server that fails doesn't cost you the script", async () => {
     models.speechStatus = 404;

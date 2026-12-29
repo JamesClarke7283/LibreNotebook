@@ -25,7 +25,7 @@ Priority: optional
 Architecture: $ARCH
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
 Depends: ca-certificates, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
-Recommends: yt-dlp
+Recommends: yt-dlp, ffmpeg
 Maintainer: LibreNotebook <noreply@librenotebook.local>
 Homepage: https://github.com/JamesClarke7283/LibreNotebook
 Description: Ask questions about your own sources

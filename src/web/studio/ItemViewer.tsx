@@ -3,7 +3,7 @@
 
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Match, Show, Switch, untrack } from "solid-js";
-import type { StudioContent, StudioItem } from "../../lib/types.ts";
+import type { Slide, StudioContent, StudioItem } from "../../lib/types.ts";
 import { Confirm } from "../components/Confirm.tsx";
 import { Dialog } from "../components/Dialog.tsx";
 import { ErrorText, Spinner } from "../components/Form.tsx";
@@ -18,6 +18,7 @@ import { Markdown } from "../components/Markdown.tsx";
 import { MermaidView } from "../components/MermaidView.tsx";
 import { errorText, request } from "../lib/api.ts";
 import { copyText } from "../lib/clipboard.ts";
+import { plural } from "../lib/format.ts";
 import {
   downloadBlob,
   renderMermaid,
@@ -29,6 +30,7 @@ import { theme } from "../lib/theme.ts";
 import { useNotebook } from "../notebook/use.ts";
 import { slidesHtml, toCsv, toMarkdown, toTsv } from "./export.ts";
 import { Flashcards } from "./Flashcards.tsx";
+import { slidePictures } from "./frames.ts";
 import { kindOf } from "./kinds.tsx";
 import { AudioPlayer, VideoPlayer } from "./Players.tsx";
 import { Quiz } from "./Quiz.tsx";
@@ -43,6 +45,8 @@ function as<K extends StudioContent["kind"]>(item: StudioItem, kind: K) {
 
 interface Action {
   label: string;
+  /** Shown while it's busy, if that takes a while. */
+  doing?: string;
   /** Shown for a moment once it worked. */
   done?: string;
   icon: () => JSX.Element;
@@ -58,17 +62,20 @@ export function ItemViewer(props: { item: StudioItem }) {
   const kind = untrack(() => kindOf(props.item.kind));
   const [error, setError] = createSignal<string | null>(null);
   const [done, setDone] = createSignal<string | null>(null);
+  const [doing, setDoing] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
 
   const attempt = async (action: Action) => {
     setError(null);
     setDone(null);
+    setDoing(action.doing ?? null);
     try {
       await action.run();
       if (action.done) setDone(action.done);
     } catch (err) {
       setError(errorText(err));
     }
+    setDoing(null);
   };
 
   const save = (data: BlobPart, type: string, extension: string) =>
@@ -109,6 +116,30 @@ export function ItemViewer(props: { item: StudioItem }) {
     label,
     icon: () => <DownloadIcon />,
     run: () => save(markdown(), "text/markdown", "md"),
+  });
+  const mp4 = (slides: Slide[]): Action => ({
+    label: "Download MP4",
+    doing: "Making the video",
+    icon: () => <DownloadIcon />,
+    run: async () => {
+      if (!item().recording) {
+        throw new Error(
+          boot()?.speech
+            ? "The voice has to be recorded first. Choose “Record it with your speech server” above."
+            : "A video file needs a recorded voice, and that takes a speech server. Set one up in Settings, Speech.",
+        );
+      }
+      const form = new FormData();
+      const pictures = await slidePictures(slides, coverColour(nb));
+      pictures.forEach((p, n) => {
+        form.append("slide", p, `${n}.png`);
+      });
+      const res = await request(`${nb.base}/studio/${item().id}/video`, {
+        method: "POST",
+        body: form,
+      });
+      save(await res.blob(), "video/mp4", "mp4");
+    },
   });
   const copy = (value: () => string): Action => ({
     label: "Copy",
@@ -153,6 +184,7 @@ export function ItemViewer(props: { item: StudioItem }) {
       case "audio":
       case "video":
         return [
+          ...(content.kind === "video" ? [mp4(content.slides)] : []),
           ...(recording
             ? [
                 {
@@ -259,6 +291,13 @@ export function ItemViewer(props: { item: StudioItem }) {
         </div>
         <div class="sticky bottom-0 border-t border-rule bg-sheet px-5 py-3">
           <ErrorText message={error()} class="pb-2" />
+          <Show when={doing()}>
+            {(what) => (
+              <p role="status" class="pb-2">
+                <Spinner label={what()} />
+              </p>
+            )}
+          </Show>
           <Show when={done()}>
             <p role="status" class="pb-2 text-ok">
               {done()}
@@ -267,7 +306,12 @@ export function ItemViewer(props: { item: StudioItem }) {
           <div class="flex flex-wrap items-center gap-2">
             <For each={actions()} keyed={(a) => a.label}>
               {(a) => (
-                <button type="button" class="btn" onClick={() => attempt(a())}>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={doing() !== null}
+                  onClick={() => attempt(a())}
+                >
                   {a().icon()}
                   {a().label}
                 </button>
@@ -299,6 +343,12 @@ export function ItemViewer(props: { item: StudioItem }) {
   );
 }
 
+function playingTime(seconds: number | undefined): string {
+  if (!seconds) return "";
+  if (seconds < 90) return `, ${plural(seconds, "second")}`;
+  return `, ${plural(Math.round(seconds / 60), "minute")}`;
+}
+
 /** Who reads this out, and how to change that. */
 function RecordingState(props: { item: StudioItem }) {
   const nb = useNotebook();
@@ -317,7 +367,8 @@ function RecordingState(props: { item: StudioItem }) {
         </Match>
         <Match when={props.item.recording}>
           <p>
-            Recorded by your speech server.{" "}
+            Recorded by your speech server
+            {playingTime(props.item.recording?.seconds)}.{" "}
             <Show when={boot()?.speech}>
               <button type="button" class="link" onClick={record}>
                 Record it again

@@ -10,6 +10,7 @@ import {
   toMarkdown,
   toTsv,
 } from "../../src/web/studio/export.ts";
+import { wrap } from "../../src/web/studio/frames.ts";
 
 describe("who may be where", () => {
   const alone = { accounts: false, configured: true } as Bootstrap;
@@ -116,4 +117,11 @@ describe("what a failed request says", () => {
       "Notebook not found",
     );
   });
+});
+
+test("text on a slide breaks between words, or inside one that's too long", () => {
+  const lines = (s: string) => wrap(s, 10, (t) => t.length);
+  expect(lines("cats sleep all day")).toEqual(["cats sleep", "all day"]);
+  expect(lines("a hippopotamuses b")).toEqual(["a", "hippopotam", "uses b"]);
+  expect(lines("猫は一日中寝ています本当に")).toHaveLength(2);
 });

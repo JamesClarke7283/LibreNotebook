@@ -17,6 +17,8 @@ jobs:
       # The version is in package.json.
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      # Without it the tests of MP4 files are skipped.
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Format, lint, types
         run: bun run check
       - run: bun run test:unit

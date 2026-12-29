@@ -99,6 +99,7 @@ const routes: Route[] = [
   route(`POST ${NB}/studio/:sid/record`, studio.record),
   route(`GET ${NB}/studio/:sid/audio`, studio.wholeAudio),
   route(`GET ${NB}/studio/:sid/audio/:n`, studio.audio),
+  route(`POST ${NB}/studio/:sid/video`, studio.video),
 ];
 
 function match(

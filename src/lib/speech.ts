@@ -340,6 +340,28 @@ function mp3FrameLength(data: Uint8Array, at: number): number {
   );
 }
 
+/** How long it takes to play. */
+export function soundSeconds(data: Uint8Array, type: AudioType): number {
+  if (type === "wav") {
+    const { fmt, sound } = wavChunks(data);
+    if (fmt.length < 12) return 0;
+    const view = new DataView(fmt.buffer, fmt.byteOffset, fmt.byteLength);
+    return sound.length / view.getUint32(8, true);
+  }
+  const frames = mp3Frames(data);
+  let seconds = 0;
+  let at = 0;
+  for (;;) {
+    const length = mp3FrameLength(frames, at);
+    if (!length) return seconds;
+    const version = (frames[at + 1] >> 3) & 3;
+    const rate =
+      RATES[(frames[at + 2] >> 2) & 3] / (version === 3 ? 1 : version ? 2 : 4);
+    seconds += (version === 3 ? 1152 : 576) / rate;
+    at += length;
+  }
+}
+
 /** An MP3 without its tag and without the frame that states its length;
  *  players would take the first part's length for the whole. */
 export function mp3Frames(data: Uint8Array): Uint8Array {

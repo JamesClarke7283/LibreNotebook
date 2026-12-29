@@ -111,7 +111,7 @@ export function NewItem(props: { kind: WrittenKind; onClose: () => void }) {
         </Field>
         <div class="grid gap-5 sm:grid-cols-2">
           <Choice
-            label={kind.lengths[0] === "Short" ? "Length" : "How much"}
+            label={kind.lengths[0].startsWith("Short") ? "Length" : "How much"}
             value={length()}
             options={[
               { value: "short", label: kind.lengths[0] },
@@ -137,10 +137,19 @@ export function NewItem(props: { kind: WrittenKind; onClose: () => void }) {
                 </>
               }
             >
-              Your speech server records it, which can take a few minutes. You
-              can close this notebook in the meantime.
+              Your speech server records it, which can take{" "}
+              {kind.id === "audio" && length() !== "short"
+                ? "as long as listening to it"
+                : "a few minutes"}
+              . You can close this notebook in the meantime.
             </Show>
           </p>
+          <Show when={kind.id === "audio" && length() === "long"}>
+            <p class="text-sm text-ink-2">
+              An hour needs a lot to talk about. With only a few short sources
+              it ends sooner.
+            </p>
+          </Show>
         </Show>
         <ErrorText message={error()} />
         <div class="flex justify-end gap-2">

@@ -32,7 +32,12 @@ import {
 } from "../../lib/jobs.ts";
 import { errorMessage, getLogger } from "../../lib/logger.ts";
 import { isFullyConfigured } from "../../lib/settings-guard.ts";
-import { type AudioType, joinAudio, speak } from "../../lib/speech.ts";
+import {
+  type AudioType,
+  joinAudio,
+  soundSeconds,
+  speak,
+} from "../../lib/speech.ts";
 import {
   addStudioItem,
   deleteStudioItem,
@@ -53,6 +58,7 @@ import type {
   StudioItem,
   StudioOptions,
 } from "../../lib/types.ts";
+import { FRAME, isFrame, makeVideo, NoFfmpeg } from "../../lib/video.ts";
 import { type Ctx, HttpError, noContent, readJson, str } from "../http.ts";
 import { requireNotebook } from "./notebooks.ts";
 
@@ -210,6 +216,9 @@ export async function create({ req, params }: Ctx): Promise<Response> {
       kind,
       options,
       cancelled,
+      async (step) => {
+        await updateStudioItem(nb.id, item.id, { step });
+      },
     );
     const written: Partial<StudioItem> = {
       title: title.slice(0, 200) || KINDS[kind].replace("New ", "Untitled "),
@@ -243,6 +252,25 @@ function spokenParts(content: StudioContent): Array<{
   }));
 }
 
+/** Ask again when a part fails after others worked: an hour of talk is
+ *  hundreds of parts, and one hiccup shouldn't cost all of them. */
+async function patiently<T>(
+  tries: number,
+  cancelled: AbortSignal,
+  job: () => Promise<T>,
+): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await job();
+    } catch (err) {
+      cancelled.throwIfAborted();
+      if (n >= tries) throw err;
+      log.info("recording a part again", { error: errorMessage(err) });
+      await Bun.sleep(2000 * n);
+    }
+  }
+}
+
 /** Never throws for a speech server that doesn't work: the item is still
  *  good, the browser can read it out. */
 async function recordItem(
@@ -253,20 +281,24 @@ async function recordItem(
 ): Promise<Partial<StudioItem>> {
   const parts = spokenParts(content);
   let type: AudioType | undefined;
+  let seconds = 0;
   try {
     for (const [n, part] of parts.entries()) {
       cancelled.throwIfAborted();
       await updateStudioItem(item.notebookId, item.id, {
         step: `Recording ${n + 1} of ${parts.length}`,
       });
-      const said = await speak(speech, part.text, speech.voices[part.speaker], {
-        signal: cancelled,
-        prefer: type,
-      });
+      const said = await patiently(n ? 4 : 1, cancelled, () =>
+        speak(speech, part.text, speech.voices[part.speaker], {
+          signal: cancelled,
+          prefer: type,
+        }),
+      );
       type ??= said.type;
       if (said.type !== type) {
         throw new Error("The speech server mixed MP3 and WAV.");
       }
+      seconds += soundSeconds(said.data, type);
       // Deleting the item stops this; don't leave a file behind.
       cancelled.throwIfAborted();
       const path = studioAudioPath(item.notebookId, item.id, n, type);
@@ -283,7 +315,11 @@ async function recordItem(
   }
   return {
     status: "ready",
-    recording: { parts: parts.length, type: type ?? "mp3" },
+    recording: {
+      parts: parts.length,
+      type: type ?? "mp3",
+      seconds: Math.round(seconds),
+    },
     recordingError: undefined,
   };
 }
@@ -323,7 +359,9 @@ async function recordedItem(params: Record<string, string>) {
   const { parts, type } = item.recording;
   const file = (n: number) =>
     Bun.file(studioAudioPath(params.id, item.id, n, type));
-  return { parts, type, file };
+  const all = () =>
+    Promise.all(Array.from({ length: parts }, (_, n) => file(n).bytes()));
+  return { item, parts, type, file, all };
 }
 
 export async function audio({ params }: Ctx): Promise<Response> {
@@ -336,13 +374,47 @@ export async function audio({ params }: Ctx): Promise<Response> {
 }
 
 export async function wholeAudio({ params }: Ctx): Promise<Response> {
-  const { parts, type, file } = await recordedItem(params);
-  const all = await Promise.all(
-    Array.from({ length: parts }, (_, n) => file(n).bytes()),
-  );
-  return new Response(joinAudio(all, type) as Uint8Array<ArrayBuffer>, {
-    headers: { "Content-Type": MIME[type] },
+  const { type, all } = await recordedItem(params);
+  const whole = joinAudio(await all(), type) as Uint8Array<ArrayBuffer>;
+  return new Response(whole, { headers: { "Content-Type": MIME[type] } });
+}
+
+/** An MP4 of a narrated video. The browser sends a picture of each slide, in
+ *  order, as "slide": it has the fonts and knows what they look like. */
+export async function video({ req, params }: Ctx): Promise<Response> {
+  const { item, parts, type, all } = await recordedItem(params);
+  if (item.content?.kind !== "video") {
+    throw new HttpError(404, "This isn't a video.");
+  }
+  const form = await req.formData().catch(() => {
+    throw new HttpError(400, "Expected form data");
   });
+  const pictures = await Promise.all(
+    form
+      .getAll("slide")
+      .map(async (f) => (f instanceof File ? await f.bytes() : null)),
+  );
+  if (pictures.length !== parts || !pictures.every((p) => p && isFrame(p))) {
+    throw new HttpError(
+      400,
+      `Expected ${parts} PNG pictures of ${FRAME.width} by ${FRAME.height}.`,
+    );
+  }
+  const sounds = await all();
+  try {
+    const mp4 = await makeVideo(
+      sounds.map((sound, n) => ({
+        picture: pictures[n] as Uint8Array,
+        seconds: soundSeconds(sound, type),
+      })),
+      { data: joinAudio(sounds, type), type },
+      req.signal,
+    );
+    return new Response(mp4, { headers: { "Content-Type": "video/mp4" } });
+  } catch (err) {
+    if (err instanceof NoFfmpeg) throw new HttpError(501, err.message);
+    throw new HttpError(500, errorMessage(err));
+  }
 }
 
 // ---------------------------------------------------------------- infographic
