@@ -94,7 +94,7 @@ Without any setup the browser reads the Studio's audio and video aloud with its 
 
 - **ElevenLabs.** Give your API key and pick two of your voices.
 
-_Look up models and voices_ asks the server what it has, and _Play a sample_ lets you hear it before saving.
+The models and voices are looked up once you've entered the address and key, and become lists to choose from if the server says what it has. OpenRouter does, for each of its speech models, and Kokoro's voices are listed wherever it runs. _Play a sample_ lets you hear a voice before saving.
 
 ## Settings from the environment
 

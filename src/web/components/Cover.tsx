@@ -75,6 +75,8 @@ export function TextField(props: {
   autocomplete?: string;
   value: string;
   onInput: (value: string) => void;
+  /** Done typing: the field was left after a change. */
+  onChange?: () => void;
   required?: boolean;
   minlength?: number;
   placeholder?: string;
@@ -96,6 +98,7 @@ export function TextField(props: {
           disabled={props.disabled}
           value={props.value}
           onInput={(e) => props.onInput(e.currentTarget.value)}
+          onChange={() => props.onChange?.()}
         />
       )}
     </Field>

@@ -8,10 +8,12 @@ import {
   For,
   Loading,
   onCleanup,
+  onSettled,
   refresh,
   Show,
   untrack,
 } from "solid-js";
+import type { Offer as Lists, Voice } from "../../lib/speech.ts";
 import type { SpeechConfig, SpeechView } from "../../lib/types.ts";
 import { TextField } from "../components/Cover.tsx";
 import {
@@ -24,7 +26,9 @@ import {
 import { PlayIcon } from "../components/Icons.tsx";
 import { errorText, getJson, request, send } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
+import { playError } from "../lib/narrator.ts";
 import { reloadSession } from "../lib/session.ts";
+import { knownVoices, voiceName } from "./voices.ts";
 
 type Service = SpeechConfig["service"];
 
@@ -55,11 +59,24 @@ interface Draft {
   second: string;
 }
 
-interface Offer {
+interface Offer extends Partial<Lists> {
   ok: boolean;
   error?: string;
-  models?: string[];
-  voices?: Array<{ id: string; name: string }>;
+  /** The model was entered under another name than the server's. */
+  renamed?: { from: string; to: string };
+}
+
+function voicesOf(offer: Offer | null, model: string): Voice[] {
+  const listed = offer?.voicesByModel?.[model] ?? offer?.voices ?? [];
+  return listed.length ? listed : knownVoices(model);
+}
+
+/** The server's own name for a model: "kokoro" is "hexgrad/kokoro-82m" at
+ *  OpenRouter. Null when there's nothing like it. */
+function modelNamed(models: string[], wanted: string): string | null {
+  if (models.includes(wanted)) return wanted;
+  const name = wanted.trim().toLowerCase();
+  return (name && models.find((m) => m.toLowerCase().includes(name))) || null;
 }
 
 const trimmed = (url: string) => url.trim().replace(/\/+$/, "");
@@ -169,7 +186,11 @@ function Form(props: {
       Object.assign(d, patch);
     });
   };
+  /** Lookups for what was typed before mustn't come back later. */
+  let latest = 0;
   const serverChanged = (patch: Partial<Draft>) => {
+    latest++;
+    setTesting(false);
     setOffer(null);
     change(patch);
   };
@@ -186,27 +207,83 @@ function Form(props: {
     voices: [draft.first, draft.second],
   });
 
-  async function test() {
+  /** Choose this model, and voices it has: names that can't be right are only
+   *  in the way. Saved ones stay; a server may have more than it lists. */
+  function chooseModel(model: string, from = offer()) {
+    const ids = voicesOf(from, model).map((v) => v.id);
+    const { first, second } = draft;
+    const saved: string[] = model === before?.model ? before.voices : [];
+    const has = (id: string) =>
+      !ids.length || ids.includes(id) || saved.includes(id);
+    /** Two people talking shouldn't sound the same. */
+    const other = (id: string) => ids.find((i) => i !== id) ?? ids[0];
+    const newFirst = has(first) ? first : other(second);
+    const next = {
+      model,
+      first: newFirst,
+      second: has(second) ? second : other(newFirst),
+    };
+    if (
+      next.model !== draft.model ||
+      next.first !== first ||
+      next.second !== second
+    ) {
+      change(next);
+    }
+  }
+
+  async function lookUp() {
+    const mine = ++latest;
     setTesting(true);
     setOffer(null);
+    let found: Offer;
     try {
-      const found = await send<Offer>("POST", "/api/speech/test", payload());
-      setOffer(found);
-      // Names that can't be right are only in the way.
-      const ids = found.voices?.map((v) => v.id) ?? [];
-      if (ids.length) {
-        change({
-          first: ids.includes(draft.first) ? draft.first : ids[0],
-          second: ids.includes(draft.second)
-            ? draft.second
-            : (ids[1] ?? ids[0]),
-        });
-      }
+      found = await send<Offer>("POST", "/api/speech/test", payload());
     } catch (err) {
-      setOffer({ ok: false, error: errorText(err) });
+      found = { ok: false, error: errorText(err) };
     }
+    if (mine !== latest) return;
+    const from = draft.model;
+    const models = found.models ?? [];
+    const named = modelNamed(models, from);
+    // A new form starts with an example, not with a choice someone made.
+    const only = !before && models.length === 1 ? models[0] : null;
+    const to = named ?? only ?? from;
+    setOffer(
+      before && to !== from ? { ...found, renamed: { from, to } } : found,
+    );
     setTesting(false);
+    if (found.ok) chooseModel(to, found);
   }
+  /** After the address or the key was typed. */
+  const lookUpSoon = () => {
+    if (draft.baseUrl.trim()) void lookUp();
+  };
+  onSettled(() => {
+    if (before && !locked) void lookUp();
+    return () => {
+      latest++;
+    };
+  });
+
+  const voices = () => voicesOf(offer(), draft.model);
+  const connected = () => {
+    const o = offer();
+    const models = o?.models ?? [];
+    if (models.length && !models.includes(draft.model)) {
+      return `Connected, but this server has no model called ${draft.model || "that"}. Choose one below.`;
+    }
+    if (o?.renamed?.to === draft.model) {
+      return `Connected. This server calls ${o.renamed.from} "${draft.model}"; save to use that name.`;
+    }
+    if (!o?.voicesByModel && !o?.voices?.length && voices().length) {
+      return "Connected. This server doesn't list its voices, so the lists below have the ones Kokoro comes with.";
+    }
+    const n = voices().length;
+    return n
+      ? `Connected. ${o?.voicesByModel ? "This model" : "It"} has ${plural(n, "voice")}; choose two below.`
+      : `Connected. ${o?.voicesByModel ? "This model" : "This server"} doesn't list its voices, so type their names below.`;
+  };
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -253,13 +330,14 @@ function Form(props: {
           required
           value={draft.baseUrl}
           onInput={(baseUrl) => serverChanged({ baseUrl })}
+          onChange={lookUpSoon}
           placeholder={PRESETS[draft.service].baseUrl}
           hint={
             draft.service === "openai" ? (
               <>
                 Any server with OpenAI's speech API, such as Kokoro-FastAPI,
-                Speaches or LocalAI. Usually ends in /v1. OpenAI's own speech
-                models stop working on 6 January 2027.
+                Speaches, LocalAI or OpenRouter. Usually ends in /v1. OpenAI's
+                own speech models stop working on 6 January 2027.
               </>
             ) : undefined
           }
@@ -277,6 +355,7 @@ function Form(props: {
             disabled={draft.removeKey}
             placeholder={hasKey() ? "Saved. Type here to replace it." : ""}
             onInput={(apiKey) => serverChanged({ apiKey })}
+            onChange={lookUpSoon}
           />
           <Show when={hasKey() && !locked}>
             <div class="mt-2">
@@ -293,7 +372,7 @@ function Form(props: {
             type="button"
             class="btn"
             disabled={testing() || !draft.baseUrl.trim()}
-            onClick={test}
+            onClick={lookUp}
           >
             <Show when={testing()} fallback="Look up models and voices">
               <Spinner label="Looking" />
@@ -305,11 +384,7 @@ function Form(props: {
                 role="status"
                 class={["mt-2", o().ok ? "text-ok" : "text-danger"]}
               >
-                {!o().ok
-                  ? o().error
-                  : o().voices?.length
-                    ? `Connected. It has ${plural(o().voices?.length ?? 0, "voice")}; choose two below.`
-                    : "Connected. This server doesn't list its voices, so type their names below."}
+                {o().ok ? connected() : o().error}
               </p>
             )}
           </Show>
@@ -318,14 +393,14 @@ function Form(props: {
           label="Model"
           value={draft.model}
           options={(offer()?.models ?? []).map((id) => ({ id, name: id }))}
-          onChange={(model) => change({ model })}
+          onChange={(model) => chooseModel(model)}
         />
         <div class="grid gap-5 sm:grid-cols-2">
           <VoiceField
             label="Host and narrator"
             speaker={0}
             value={draft.first}
-            voices={offer()?.voices ?? []}
+            voices={voices()}
             payload={payload}
             onChange={(first) => change({ first })}
           />
@@ -333,7 +408,7 @@ function Form(props: {
             label="Guest"
             speaker={1}
             value={draft.second}
-            voices={offer()?.voices ?? []}
+            voices={voices()}
             payload={payload}
             onChange={(second) => change({ second })}
           />
@@ -358,19 +433,24 @@ function Form(props: {
   );
 }
 
-/** A list when the server told us what there is, a text field until then. */
+const OTHER = "+other";
+
+/** A list when it's known what there is, otherwise a text field. `other` adds
+ *  a way out of the list, for what a server has but doesn't mention. */
 function Pick(props: {
   label: string;
   value: string;
-  options: Array<{ id: string; name: string }>;
+  options: Voice[];
+  other?: string;
   onChange: (value: string) => void;
 }) {
   const known = () => props.options.some((o) => o.id === props.value);
+  const [typing, setTyping] = createSignal(false);
   return (
     <Field label={props.label}>
       {({ id }) => (
         <Show
-          when={props.options.length}
+          when={props.options.length && !typing()}
           fallback={
             <input
               id={id}
@@ -386,7 +466,11 @@ function Pick(props: {
           <select
             id={id}
             class="field"
-            onChange={(e) => props.onChange(e.currentTarget.value)}
+            onChange={(e) => {
+              const { value } = e.currentTarget;
+              if (value === OTHER) setTyping(true);
+              else props.onChange(value);
+            }}
           >
             <Show when={!known()}>
               <option value={props.value} selected>
@@ -396,10 +480,13 @@ function Pick(props: {
             <For each={props.options}>
               {(o) => (
                 <option value={o.id} selected={o.id === props.value}>
-                  {o.name}
+                  {voiceName(o)}
                 </option>
               )}
             </For>
+            <Show when={props.other}>
+              <option value={OTHER}>{props.other}</option>
+            </Show>
           </select>
         </Show>
       )}
@@ -411,14 +498,18 @@ function VoiceField(props: {
   label: string;
   speaker: 0 | 1;
   value: string;
-  voices: Array<{ id: string; name: string }>;
+  voices: Voice[];
   payload: () => object;
   onChange: (value: string) => void;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const player = new Audio();
-  onCleanup(() => player.pause());
+  const gone = new AbortController();
+  onCleanup(() => {
+    gone.abort();
+    player.pause();
+  });
 
   async function sample() {
     setBusy(true);
@@ -428,14 +519,18 @@ function VoiceField(props: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...props.payload(), voice: props.speaker }),
+        signal: gone.signal,
       });
       if (res.headers.get("content-type")?.startsWith("application/json")) {
         throw new Error(((await res.json()) as Offer).error);
       }
-      player.src = URL.createObjectURL(await res.blob());
+      const sound = await res.blob();
+      if (gone.signal.aborted) return;
+      player.src = URL.createObjectURL(sound);
       await player.play();
     } catch (err) {
-      setError(errorText(err));
+      if (gone.signal.aborted) return;
+      setError(playError(err));
     }
     setBusy(false);
   }
@@ -446,6 +541,7 @@ function VoiceField(props: {
         label={props.label}
         value={props.value}
         options={props.voices}
+        other="Type another name…"
         onChange={props.onChange}
       />
       <button

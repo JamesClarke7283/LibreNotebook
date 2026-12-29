@@ -126,9 +126,10 @@ describe("the Studio", () => {
   let server: TestServer;
   let v: Visitor;
   let notebook: string;
+  let api: ReturnType<typeof client>;
   beforeAll(async () => {
     server = await startServer();
-    const api = client(server.url);
+    api = client(server.url);
     await api("/api/settings", json("POST", models.settings));
     const { id } = await (
       await api("/api/notebooks", json("POST", { title: "Cats" }))
@@ -157,6 +158,17 @@ describe("the Studio", () => {
       title,
     );
   };
+
+  /** What each dropdown on the page offers, by its label. */
+  const lists = () =>
+    v.page.$$eval("select", (all) =>
+      Object.fromEntries(
+        all.map((s) => [
+          s.labels?.[0]?.textContent?.trim(),
+          [...s.options].map((o) => o.value).filter((o) => o !== "+other"),
+        ]),
+      ),
+    );
 
   test("all nine kinds are on offer", async () => {
     for (const kind of [
@@ -221,9 +233,17 @@ describe("the Studio", () => {
   test("a speech server from Settings records the audio", async () => {
     await v.goto("/settings#speech");
     await v.press("Set up a speech server");
+    // Kokoro is filled in as the example; its voices are known beforehand.
+    await v.see("Bella, American, female");
     await v.fill("Address", models.speech.baseUrl);
-    await v.press("Look up models and voices");
-    await v.see("voices");
+    // Leaving the field is enough to look things up.
+    await v.page.keyboard.press("Tab");
+    await v.see("It has 2 voices");
+    expect(await lists()).toEqual({
+      Model: ["mock-tts"],
+      "Host and narrator": ["af_bella", "am_michael"],
+      Guest: ["af_bella", "am_michael"],
+    });
     await v.press("Save speech settings");
     await v.see("Saved\n");
 
@@ -237,6 +257,36 @@ describe("the Studio", () => {
       new Set(["af_bella", "am_michael"]),
     );
     await v.press("Close");
+  });
+
+  test("each speech model comes with its own voices", async () => {
+    models.catalog = {
+      "maker/mock-tts-2": ["am_michael", "bf_emma"],
+      "other/sings": ["Ada", "Bo", "Cy"],
+    };
+    // Nothing to press: a saved server is looked up when the page opens.
+    await v.goto("/settings#speech");
+    await v.page.reload();
+    await v.see('calls mock-tts "maker/mock-tts-2"');
+    expect(await lists()).toEqual({
+      Model: ["maker/mock-tts-2", "other/sings"],
+      "Host and narrator": ["am_michael", "bf_emma"],
+      Guest: ["am_michael", "bf_emma"],
+    });
+    await v.page.select("select", "other/sings");
+    await v.see("This model has 3 voices");
+    expect((await lists()).Guest).toEqual(["Ada", "Bo", "Cy"]);
+    // A voice it has but doesn't list.
+    await v.page.select("xpath/(.//select)[last()]", "+other");
+    await v.fill("Guest", "Ada+Bo");
+    await v.press("Save speech settings");
+    await v.see("Saved\n");
+    const saved = await (await api("/api/speech")).json();
+    expect(saved).toMatchObject({
+      speech: { model: "other/sings", voices: ["Ada", "Ada+Bo"] },
+    });
+    models.catalog = null;
+    await v.goto(notebook);
   });
 
   test("on a phone, one thing at a time", async () => {

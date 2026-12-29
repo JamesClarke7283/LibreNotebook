@@ -140,6 +140,8 @@ export interface MockModels {
   speeches: Array<{ input: string; voice: string; response_format: string }>;
   /** What it says; change it to make it say something else. */
   says: typeof SAYS;
+  /** Speech models with voices of their own, listed like OpenRouter does. */
+  catalog: Record<string, string[]> | null;
   /** Make the speech server answer with this status. */
   speechStatus: number;
   /** Pause between words, in milliseconds. */
@@ -302,6 +304,22 @@ export async function startMockModels(): Promise<MockModels> {
           data: [{ id: "mock-chat" }, { id: "mock-embed" }, { id: "mock-tts" }],
         });
       }
+      if (pathname === "/v1/audio/speech/models" && mock.catalog) {
+        return Response.json({
+          data: Object.entries(mock.catalog).map(([id, values]) => ({
+            id,
+            output_modalities: [
+              {
+                type: "speech",
+                supported_parameters: {
+                  voice: { type: "enum", values },
+                  response_format: { type: "enum", values: ["mp3", "wav"] },
+                },
+              },
+            ],
+          })),
+        });
+      }
       if (pathname === "/v1/audio/voices") {
         return Response.json({ voices: [{ id: "af_bella" }, "am_michael"] });
       }
@@ -383,6 +401,7 @@ export async function startMockModels(): Promise<MockModels> {
     chats,
     keys,
     speeches,
+    catalog: null,
     speechStatus: 200,
     says: { ...SAYS },
     pace: 2,

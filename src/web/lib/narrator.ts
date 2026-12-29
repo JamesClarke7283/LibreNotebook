@@ -105,6 +105,19 @@ export function createNarrator(options: {
   };
 }
 
+/** Why a sound didn't play. Browsers word this for developers. */
+export function playError(err: unknown): string {
+  const name =
+    err instanceof Error || err instanceof DOMException ? err.name : "";
+  if (name === "NotSupportedError") {
+    return "Your browser can't play what the speech server sent. Try again, or choose another voice or model.";
+  }
+  if (name === "NotAllowedError") {
+    return "Your browser blocked the sound. Press play again.";
+  }
+  return errorText(err);
+}
+
 // ---------------------------------------------------------------- recorded
 
 function recordedVoice(url: (n: number) => string, count: number): Voice {
@@ -144,7 +157,7 @@ function recordedVoice(url: (n: number) => string, count: number): Voice {
           reject(new Error("This recording can't be played."));
         player.play().catch((err) => {
           // Stopped before it began; not a problem.
-          if (err?.name !== "AbortError") reject(err);
+          if (err?.name !== "AbortError") reject(new Error(playError(err)));
         });
       });
     },

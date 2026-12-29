@@ -18,6 +18,10 @@ const MAX_CHARS = 3500;
 const TIMEOUT_MS = 3 * 60 * 1000;
 
 export type AudioType = "mp3" | "wav";
+/** What to ask for, best first. Small servers often only do WAV, and a few
+ *  models only raw samples. */
+const FORMATS = ["mp3", "wav", "pcm"] as const;
+type Format = (typeof FORMATS)[number];
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export const SPEECH_DEFAULTS = {
@@ -67,21 +71,32 @@ async function problem(res: Response): Promise<string> {
   return `The speech server answered ${res.status}${detail ? `: ${detail}` : "."}`;
 }
 
-/** Which of the two this really is. Servers may ignore the format asked
- *  for, and some answer an error with status 200. */
+/** Which of the two this really is, or null if there's no sound in it that
+ *  a browser could play. Servers may ignore the format asked for, and some
+ *  answer an error with status 200. Raw samples often start with ff ff, which
+ *  looks a lot like an MP3, so this checks for whole frames. */
 export function audioType(data: Uint8Array): AudioType | null {
-  const ascii = String.fromCharCode(...data.subarray(0, 4));
-  if (ascii === "RIFF") return "wav";
-  if (ascii.startsWith("ID3")) return "mp3";
-  if (data[0] === 0xff && (data[1] & 0xe0) === 0xe0) return "mp3";
-  return null;
+  if (String.fromCharCode(...data.subarray(0, 4)) === "RIFF") {
+    return wavChunks(data).sound.length ? "wav" : null;
+  }
+  const at = afterTag(data);
+  const first = mp3FrameLength(data, at);
+  if (!first) return null;
+  const next = at + first;
+  return next >= data.length || mp3FrameLength(data, next) ? "mp3" : null;
+}
+
+/** The samples per second of raw 16-bit sound, or null if it isn't that. */
+function rawRate(contentType: string | null): number | null {
+  if (!/^audio\/(pcm|l16|x-raw)\b/i.test(contentType ?? "")) return null;
+  return Number(contentType?.match(/rate=(\d+)/i)?.[1]) || 24_000;
 }
 
 async function requestSpeech(
   cfg: SpeechConfig,
   text: string,
   voice: string,
-  format: AudioType,
+  format: Format,
   signal: AbortSignal,
   doFetch: Fetch,
 ): Promise<Response> {
@@ -118,7 +133,14 @@ export async function speak(
 ): Promise<{ data: Uint8Array<ArrayBuffer>; type: AudioType }> {
   const doFetch: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
   const input = text.slice(0, MAX_CHARS);
-  let format = opts.prefer ?? "mp3";
+  let format: Format = opts.prefer ?? "mp3";
+  /** Whether there's another format to ask for. */
+  const nextFormat = (): boolean => {
+    const next = FORMATS[FORMATS.indexOf(format) + 1];
+    if (!next || cfg.service !== "openai") return false;
+    format = next;
+    return true;
+  };
   for (let attempt = 0; ; attempt++) {
     const signal = AbortSignal.any([
       ...(opts.signal ? [opts.signal] : []),
@@ -127,21 +149,29 @@ export async function speak(
     const res = await requestSpeech(cfg, input, voice, format, signal, doFetch);
     if (res.ok) {
       const data = new Uint8Array(await res.arrayBuffer());
+      const sent = res.headers.get("content-type");
       const type = audioType(data);
+      const rate = type ? null : rawRate(sent);
+      if (rate && data.length > 1) {
+        return { data: toWav(data, rate), type: "wav" };
+      }
       if (!type) {
+        log.warn("speech server sent nothing playable", {
+          asked: format,
+          type: sent,
+          bytes: data.length,
+          start: Buffer.from(data.subarray(0, 16)).toString("hex"),
+        });
+        if (nextFormat()) continue;
         throw new Error(
-          "The speech server answered with something that isn't MP3 or WAV.",
+          "The speech server didn't send sound that can be played. If it was still loading the model, try again in a moment.",
         );
       }
       return { data, type };
     }
     const busy = res.status === 429 || res.status >= 500;
     const message = await problem(res);
-    // Small servers often only do WAV.
-    if (!busy && format === "mp3" && /format|mp3/i.test(message)) {
-      format = "wav";
-      continue;
-    }
+    if (!busy && /format|mp3|wav/i.test(message) && nextFormat()) continue;
     if (!busy || attempt >= 2) throw new Error(message);
     log.info("speech server is busy, trying again", { status: res.status });
     await Bun.sleep(1500 * (attempt + 1));
@@ -154,12 +184,19 @@ export interface Voice {
   name: string;
 }
 
+export interface Offer {
+  models: string[];
+  voices: Voice[];
+  /** For servers where every model has voices of its own. */
+  voicesByModel?: Record<string, Voice[]>;
+}
+
 /** What the server offers. Lists are empty when it doesn't say; plenty of
  *  compatible servers only have the speech endpoint itself. */
 export async function explore(
   cfg: Pick<SpeechConfig, "service" | "baseUrl" | "apiKey">,
   doFetch: Fetch,
-): Promise<{ models: string[]; voices: Voice[] }> {
+): Promise<Offer> {
   const get = async (path: string): Promise<unknown> => {
     const res = await doFetch(`${cfg.baseUrl}${path}`, {
       headers: headers(cfg),
@@ -185,10 +222,20 @@ export async function explore(
       voices: toVoices(voices),
     };
   }
-  const [models, voices] = await Promise.all([
+  const [models, voices, catalog] = await Promise.all([
     get("/models"),
     get("/audio/voices"),
+    // Only OpenRouter has this one, so what others make of it doesn't matter.
+    get("/audio/speech/models").catch(() => null),
   ]);
+  const byModel = toCatalog(catalog);
+  if (byModel) {
+    return {
+      models: Object.keys(byModel).sort(),
+      voices: [],
+      voicesByModel: byModel,
+    };
+  }
   const found = toVoices(voices);
   const isOpenAI = new URL(cfg.baseUrl).hostname === "api.openai.com";
   const ids = entries(models)
@@ -228,6 +275,22 @@ export function toVoices(json: unknown): Voice[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** OpenRouter's list of speech models, each with its voices. */
+export function toCatalog(json: unknown): Record<string, Voice[]> | null {
+  const out: Record<string, Voice[]> = {};
+  for (const model of entries(json)) {
+    const kinds = model.output_modalities;
+    if (!model.id || !Array.isArray(kinds)) continue;
+    const params = kinds.find((k) => k?.type === "speech")
+      ?.supported_parameters as
+      | Record<string, { values?: unknown }>
+      | undefined;
+    if (!params) continue;
+    out[String(model.id)] = toVoices(params.voice?.values);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 // ---------------------------------------------------------------- joining
 
 /** One file out of the parts of a recording. */
@@ -235,7 +298,7 @@ export function joinAudio(parts: Uint8Array[], type: AudioType): Uint8Array {
   return type === "wav" ? joinWav(parts) : concat(parts.map(mp3Frames));
 }
 
-function concat(parts: Uint8Array[]): Uint8Array {
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const p of parts) {
@@ -252,26 +315,36 @@ const BITRATES = {
 };
 const RATES = [44100, 48000, 32000];
 
+/** Where the sound starts, after the title and such. */
+function afterTag(data: Uint8Array): number {
+  if (String.fromCharCode(...data.subarray(0, 3)) !== "ID3") return 0;
+  const size = data
+    .subarray(6, 10)
+    .reduce((n, byte) => (n << 7) | (byte & 0x7f), 0);
+  return 10 + size;
+}
+
+/** How long the MP3 frame that starts here is; 0 if none does. */
+function mp3FrameLength(data: Uint8Array, at: number): number {
+  const [a, b, c] = data.subarray(at, at + 3);
+  if (a !== 0xff || (b & 0xe0) !== 0xe0) return 0;
+  const version = (b >> 3) & 3; // 3: MPEG 1, 2: MPEG 2, 0: MPEG 2.5
+  const layer3 = ((b >> 1) & 3) === 1;
+  if (version === 1 || !layer3) return 0;
+  const mpeg1 = version === 3;
+  const bitrate = BITRATES[mpeg1 ? 1 : 2][c >> 4];
+  const rate = RATES[(c >> 2) & 3] / (mpeg1 ? 1 : version === 2 ? 2 : 4);
+  if (!bitrate || !rate) return 0;
+  return (
+    Math.floor(((mpeg1 ? 144_000 : 72_000) * bitrate) / rate) + ((c >> 1) & 1)
+  );
+}
+
 /** An MP3 without its tag and without the frame that states its length;
  *  players would take the first part's length for the whole. */
 export function mp3Frames(data: Uint8Array): Uint8Array {
-  let at = 0;
-  if (String.fromCharCode(...data.subarray(0, 3)) === "ID3") {
-    const size = data
-      .subarray(6, 10)
-      .reduce((n, byte) => (n << 7) | (byte & 0x7f), 0);
-    at = 10 + size;
-  }
-  const [a, b, c] = data.subarray(at, at + 3);
-  if (a !== 0xff || (b & 0xe0) !== 0xe0) return data.subarray(at);
-  const version = (b >> 3) & 3; // 3: MPEG 1, 2: MPEG 2, 0: MPEG 2.5
-  const mpeg1 = version === 3;
-  const bitrate = BITRATES[mpeg1 ? 1 : 2][c >> 4];
-  const rate =
-    RATES[(c >> 2) & 3] / (version === 3 ? 1 : version === 2 ? 2 : 4);
-  if (!bitrate || !rate) return data.subarray(at);
-  const length =
-    Math.floor(((mpeg1 ? 144_000 : 72_000) * bitrate) / rate) + ((c >> 1) & 1);
+  const at = afterTag(data);
+  const length = mp3FrameLength(data, at);
   const frame = String.fromCharCode(
     ...data.subarray(at, at + Math.min(length, 200)),
   );
@@ -292,7 +365,8 @@ function wavChunks(data: Uint8Array) {
     const body = data.subarray(at + 8, at + 8 + size);
     if (name === "fmt ") fmt = body;
     if (name === "data") {
-      sound = body;
+      // Or none at all.
+      sound = size ? body : data.subarray(at + 8);
       break;
     }
     at += 8 + size + (size % 2);
@@ -302,8 +376,23 @@ function wavChunks(data: Uint8Array) {
 
 function joinWav(parts: Uint8Array[]): Uint8Array {
   const chunks = parts.map(wavChunks);
-  const { fmt } = chunks[0];
-  const sound = concat(chunks.map((c) => c.sound));
+  return wavFile(chunks[0].fmt, concat(chunks.map((c) => c.sound)));
+}
+
+/** Raw samples, 16 bits and one channel, as a file. */
+function toWav(sound: Uint8Array, rate: number): Uint8Array<ArrayBuffer> {
+  const fmt = new Uint8Array(16);
+  const view = new DataView(fmt.buffer);
+  view.setUint16(0, 1, true); // PCM
+  view.setUint16(2, 1, true); // channels
+  view.setUint32(4, rate, true);
+  view.setUint32(8, rate * 2, true);
+  view.setUint16(12, 2, true);
+  view.setUint16(14, 16, true);
+  return wavFile(fmt, sound.subarray(0, sound.length & ~1));
+}
+
+function wavFile(fmt: Uint8Array, sound: Uint8Array): Uint8Array<ArrayBuffer> {
   const head = new Uint8Array(20 + fmt.length + 8);
   const view = new DataView(head.buffer);
   const write = (at: number, s: string) =>
