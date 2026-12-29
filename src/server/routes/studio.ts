@@ -85,7 +85,7 @@ export async function list({ params: { id } }: Ctx): Promise<Response> {
 
 export async function get({ params }: Ctx): Promise<Response> {
   const item = await getStudioItem(params.id, params.sid);
-  if (!item) throw new HttpError(404, "Not found");
+  if (!item) throw new HttpError(404, "Studio item not found");
   return Response.json(item);
 }
 
@@ -294,7 +294,7 @@ export async function record({ params }: Ctx): Promise<Response> {
   await requireNotebook(params.id);
   const item = await getStudioItem(params.id, params.sid);
   if (!item?.content || !spokenParts(item.content).length) {
-    throw new HttpError(404, "Not found");
+    throw new HttpError(404, "There's nothing to record.");
   }
   if (item.status === "generating" || working.has(item.id)) {
     throw new HttpError(409, "This is still being made.");
@@ -330,7 +330,7 @@ export async function audio({ params }: Ctx): Promise<Response> {
   const { parts, type, file } = await recordedItem(params);
   const n = Number(params.n);
   if (!Number.isInteger(n) || n < 0 || n >= parts) {
-    throw new HttpError(404, "Not found");
+    throw new HttpError(404, "Recording not found");
   }
   return new Response(file(n), { headers: { "Content-Type": MIME[type] } });
 }

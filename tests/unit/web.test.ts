@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Bootstrap } from "../../src/lib/types.ts";
+import { getJson } from "../../src/web/lib/api.ts";
 import { ownPath, redirectFor } from "../../src/web/lib/gate.ts";
 import { sentences } from "../../src/web/lib/narrator.ts";
 import {
@@ -91,4 +92,28 @@ test("reading aloud happens in whole sentences", () => {
   expect(sentences("No full stop")).toEqual(["No full stop"]);
   expect(sentences("一。二。", 2)).toEqual(["一。", "二。"]);
   expect(sentences("...")).toBeArray();
+});
+
+describe("what a failed request says", () => {
+  const answer = (text: string, status: number) =>
+    spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(text, { status }),
+    );
+  let mocked: ReturnType<typeof answer>;
+  afterEach(() => mocked.mockRestore());
+
+  test.each([
+    ["Not found", 404],
+    ["Method not allowed", 405],
+  ])("a server older than the page: %s", async (text, status) => {
+    mocked = answer(text, status);
+    await expect(getJson("/api/new")).rejects.toThrow("Restart it");
+  });
+
+  test("something that's gone keeps its own message", async () => {
+    mocked = answer("Notebook not found", 404);
+    await expect(getJson("/api/notebooks/1")).rejects.toThrow(
+      "Notebook not found",
+    );
+  });
 });

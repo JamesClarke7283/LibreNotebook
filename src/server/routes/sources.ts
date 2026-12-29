@@ -208,7 +208,7 @@ export async function image({ params }: Ctx): Promise<Response> {
   const { id, sid, name } = params;
   if (!/^[\w-]+\.\w+$/.test(name)) throw new HttpError(400, "Bad filename");
   const file = Bun.file(join(imagesDir(id, sid), name));
-  if (!(await file.exists())) throw new HttpError(404, "Not found");
+  if (!(await file.exists())) throw new HttpError(404, "Picture not found");
   return new Response(file, {
     headers: {
       // SVG from a website could run scripts on our origin; it falls

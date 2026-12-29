@@ -11,6 +11,8 @@ export class ApiError extends Error {
 }
 
 const OFFLINE = "Can't reach LibreNotebook. Check that it's still running.";
+const OUTDATED =
+  "LibreNotebook was updated, but it's still running the old version. Restart it, then try again.";
 
 let onSignedOut = () => {};
 /** Called when a request finds out the session has ended. */
@@ -41,6 +43,14 @@ function readable(text: string, status: number): string {
     if (message) return message;
   } catch {
     // Plain text.
+  }
+  // Only an address the server doesn't have is answered like this. The page is
+  // read from disk, so after an update it can be newer than the server.
+  if (
+    (status === 404 && text === "Not found") ||
+    (status === 405 && text === "Method not allowed")
+  ) {
+    return OUTDATED;
   }
   if (status === 429) return "Too many attempts. Wait a moment and try again.";
   const isPage = text.trimStart().startsWith("<");
